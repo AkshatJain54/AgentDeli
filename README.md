@@ -1,4 +1,4 @@
----
+(Get-Content README.md) -replace 'colorTo:.*', 'colorTo: blue' | Set-Content README.md
 title: AgentDeli
 emoji: 🚚
 colorFrom: indigo
