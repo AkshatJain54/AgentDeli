@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeliveryEnv — Last-Mile Routing</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0f1117; color: #e8eaf0; min-height: 100vh; }
+header { background: #1a1d27; border-bottom: 1px solid #2a2d3a; padding: 16px 24px; display: flex; align-items: center; gap: 12px; }
+header h1 { font-size: 18px; font-weight: 600; color: #ffffff; }
+header span { font-size: 13px; color: #6b7280; background: #252836; padding: 4px 10px; border-radius: 20px; }
+.badge-live { background: #0d2e1a; color: #34d399; border: 1px solid #065f46; font-size: 12px; padding: 3px 10px; border-radius: 20px; }
+.main { display: grid; grid-template-columns: 280px 1fr 320px; gap: 0; height: calc(100vh - 57px); }
+.panel { background: #1a1d27; border-right: 1px solid #2a2d3a; overflow-y: auto; padding: 20px; }
+.panel h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #6b7280; margin-bottom: 16px; }
+.canvas-area { background: #0f1117; display: flex; flex-direction: column; }
+.canvas-top { padding: 16px 20px; background: #1a1d27; border-bottom: 1px solid #2a2d3a; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+canvas { flex: 1; display: block; }
+.right-panel { background: #1a1d27; border-left: 1px solid #2a2d3a; overflow-y: auto; padding: 20px; }
+.task-btn { width: 100%; padding: 12px 16px; margin-bottom: 8px; border-radius: 8px; border: 1px solid #2a2d3a; background: #252836; color: #e8eaf0; font-size: 14px; cursor: pointer; text-align: left; transition: all 0.15s; display: flex; justify-content: space-between; align-items: center; }
+.task-btn:hover { background: #2d3145; border-color: #4f46e5; }
+.task-btn.active { background: #1e1b4b; border-color: #6366f1; color: #a5b4fc; }
+.task-btn .tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; }
+.tag-easy { background: #0d2e1a; color: #34d399; }
+.tag-medium { background: #1c1a0a; color: #fbbf24; }
+.tag-hard { background: #2e0d0d; color: #f87171; }
+.btn { padding: 8px 18px; border-radius: 6px; border: none; cursor: pointer; font-size: 13px; font-weight: 500; transition: all 0.15s; }
+.btn-primary { background: #4f46e5; color: white; }
+.btn-primary:hover { background: #4338ca; }
+.btn-primary:disabled { background: #374151; color: #6b7280; cursor: not-allowed; }
+.btn-success { background: #059669; color: white; }
+.btn-success:hover { background: #047857; }
+.btn-ghost { background: transparent; border: 1px solid #374151; color: #9ca3af; }
+.btn-ghost:hover { background: #252836; }
+.stat-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #1f2130; font-size: 13px; }
+.stat-row:last-child { border-bottom: none; }
+.stat-label { color: #6b7280; }
+.stat-value { font-weight: 600; color: #e8eaf0; }
+.stat-value.green { color: #34d399; }
+.stat-value.amber { color: #fbbf24; }
+.stat-value.red { color: #f87171; }
+.reward-bar { width: 100%; height: 8px; background: #252836; border-radius: 4px; margin: 4px 0 12px; overflow: hidden; }
+.reward-fill { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+.log-entry { font-size: 12px; padding: 6px 10px; border-radius: 4px; margin-bottom: 4px; font-family: 'SF Mono', 'Courier New', monospace; }
+.log-reset { background: #0d2e1a; color: #6ee7b7; }
+.log-step { background: #1e1b4b; color: #a5b4fc; }
+.log-reward { background: #1c1a0a; color: #fcd34d; }
+.log-done { background: #2e0d0d; color: #fca5a5; }
+.log-error { background: #3b0a0a; color: #f87171; }
+.legend-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9ca3af; margin-bottom: 6px; }
+.legend-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+.assignment-card { background: #252836; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; border-left: 3px solid; }
+.step-counter { font-size: 24px; font-weight: 700; color: #6366f1; }
+.score-display { font-size: 32px; font-weight: 700; color: #34d399; text-align: center; padding: 16px 0; }
+.info-box { background: #252836; border-radius: 6px; padding: 12px; font-size: 12px; color: #9ca3af; line-height: 1.6; margin-bottom: 12px; }
+.section-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #4b5563; margin: 16px 0 8px; }
+select { background: #252836; border: 1px solid #374151; color: #e8eaf0; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #374151; border-top-color: #6366f1; border-radius: 50%; animation: spin 0.7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.tooltip { position: fixed; background: #1a1d27; border: 1px solid #374151; border-radius: 6px; padding: 6px 10px; font-size: 12px; pointer-events: none; z-index: 1000; display: none; }
+</style>
+</head>
+<body>
+
+<div class="tooltip" id="tooltip"></div>
+
+<header>
+  <span style="font-size:20px">🚴</span>
+  <h1>DeliveryEnv</h1>
+  <span>delivery-routing-v1</span>
+  <span class="badge-live" id="status-badge">● Connecting...</span>
+  <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+    <span style="font-size:12px; color:#6b7280;">Step</span>
+    <span class="step-counter" id="step-counter">0</span>
+    <span style="font-size:12px; color:#6b7280;">/ <span id="max-steps">5</span></span>
+  </div>
+</header>
+
+<div class="main">
+
+  <!-- LEFT PANEL -->
+  <div class="panel">
+    <h2>Select Task</h2>
+    <button class="task-btn active" onclick="selectTask('easy')" id="btn-easy">
+      <span>Greedy Dispatch</span><span class="tag tag-easy">Easy N=5</span>
+    </button>
+    <button class="task-btn" onclick="selectTask('medium')" id="btn-medium">
+      <span>Batch Clusters</span><span class="tag tag-medium">Medium N=10</span>
+    </button>
+    <button class="task-btn" onclick="selectTask('hard')" id="btn-hard">
+      <span>Conflict Routing</span><span class="tag tag-hard">Hard N=10</span>
+    </button>
+
+    <div class="section-title" style="margin-top:24px;">Auto-Agent</div>
+    <div class="info-box">The greedy agent automatically assigns the nearest available rider to each shop and clusters nearby orders.</div>
+    <label style="font-size:12px; color:#6b7280; display:block; margin-bottom:6px;">Speed</label>
+    <select id="speed-select">
+      <option value="800">Slow (0.8s)</option>
+      <option value="400" selected>Normal (0.4s)</option>
+      <option value="150">Fast (0.15s)</option>
+    </select>
+
+    <div class="section-title" style="margin-top:20px;">Legend</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#60a5fa;"></div>Order address</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#fb923c;"></div>Shop</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#4ade80;"></div>Rider (active)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:#374151;"></div>Rider (idle)</div>
+    <div class="legend-item"><div class="legend-dot" style="background:transparent; border:2px dashed #6366f1;"></div>Order region (1km)</div>
+
+    <div class="section-title" style="margin-top:20px;">About</div>
+    <div class="info-box">
+      An RL environment for last-mile delivery routing. An agent assigns riders to shops and order clusters, minimising total travel distance.<br><br>
+      Built for the <strong style="color:#a5b4fc;">OpenEnv × Meta × HuggingFace Hackathon</strong>.
+    </div>
+  </div>
+
+  <!-- CENTER CANVAS -->
+  <div class="canvas-area">
+    <div class="canvas-top">
+      <button class="btn btn-primary" id="btn-reset" onclick="resetEnv()">⟳ Reset Episode</button>
+      <button class="btn btn-success" id="btn-run" onclick="runAgent()" disabled>▶ Run Agent</button>
+      <button class="btn btn-ghost" id="btn-stop" onclick="stopAgent()" style="display:none;">■ Stop</button>
+      <div id="loading" style="display:none;"><div class="spinner"></div></div>
+      <span id="task-label" style="font-size:13px; color:#6b7280; margin-left:8px;"></span>
+    </div>
+    <canvas id="map-canvas"></canvas>
+  </div>
+
+  <!-- RIGHT PANEL -->
+  <div class="right-panel">
+    <h2>Episode Stats</h2>
+    <div id="stats-area">
+      <div class="info-box">Press "Reset Episode" to begin.</div>
+    </div>
+
+    <div class="section-title" style="margin-top:20px;">Last Action</div>
+    <div id="assignments-area">
+      <div style="font-size:12px; color:#4b5563;">No action yet.</div>
+    </div>
+
+    <div class="section-title" style="margin-top:20px;">Step Log</div>
+    <div id="log-area"></div>
+  </div>
+
+</div>
+
+<script>
+const BASE = '';
+let state = null;
+let running = false;
+let stopFlag = false;
+let episodeRewards = [];
+let currentTask = 'easy';
+const COLORS = ['#f87171','#fb923c','#fbbf24','#4ade80','#34d9b3','#60a5fa','#a78bfa','#f472b6','#e879f9','#94a3b8'];
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body) opts.body = JSON.stringify(body);
+  const r = await fetch(BASE + path, opts);
+  return r.json();
+}
+
+async function checkHealth() {
+  try {
+    await api('/health');
+    document.getElementById('status-badge').textContent = '● Live';
+    document.getElementById('status-badge').style.background = '#0d2e1a';
+    document.getElementById('status-badge').style.color = '#34d399';
+    document.getElementById('status-badge').style.border = '1px solid #065f46';
+  } catch(e) {
+    document.getElementById('status-badge').textContent = '● Offline';
+    document.getElementById('status-badge').style.color = '#f87171';
+  }
+}
+
+function selectTask(t) {
+  currentTask = t;
+  ['easy','medium','hard'].forEach(x => {
+    document.getElementById('btn-'+x).classList.toggle('active', x===t);
+  });
+}
+
+async function resetEnv() {
+  stopAgent();
+  document.getElementById('btn-reset').disabled = true;
+  document.getElementById('loading').style.display = 'inline-block';
+  episodeRewards = [];
+  try {
+    state = await api('/reset?task_name='+currentTask, 'POST');
+    document.getElementById('btn-run').disabled = false;
+    document.getElementById('step-counter').textContent = '0';
+    document.getElementById('max-steps').textContent = currentTask==='easy'?'5':currentTask==='medium'?'8':'10';
+    document.getElementById('task-label').textContent = 'Task: ' + currentTask + ' | N=' + state.n_entities;
+    addLog('reset', '⟳ Episode reset — task: '+currentTask+', N='+state.n_entities);
+    updateStats(null, state);
+    document.getElementById('assignments-area').innerHTML = '<div style="font-size:12px; color:#4b5563;">No action yet.</div>';
+    drawMap(state, null);
+  } catch(e) {
+    addLog('error', 'Reset failed: '+e.message);
+  }
+  document.getElementById('btn-reset').disabled = false;
+  document.getElementById('loading').style.display = 'none';
+}
+
+function buildGreedyAction(obs) {
+  const n = obs.n_entities;
+  const orders = obs.orders;
+  const shops = obs.shops;
+  const riders = obs.riders;
+  const radius = obs.cluster_radius || 1.0;
+
+  // Union-find clustering
+  const parent = [...Array(n).keys()];
+  const find = x => { while(parent[x]!==x){parent[x]=parent[parent[x]];x=parent[x];}return x; };
+  const union = (a,b) => { parent[find(a)]=find(b); };
+  const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+  for(let i=0;i<n;i++) for(let j=i+1;j<n;j++) if(dist(orders[i],orders[j])<=radius) union(i,j);
+
+  const groups = {};
+  for(let i=0;i<n;i++){const r=find(i); (groups[r]=groups[r]||[]).push(i);}
+  const clusters = Object.values(groups);
+
+  const usedRiders = new Set();
+  const assignments = [];
+
+  clusters.forEach((cluster, ci) => {
+    const centroid = { x: cluster.reduce((s,i)=>s+shops[i].x,0)/cluster.length, y: cluster.reduce((s,i)=>s+shops[i].y,0)/cluster.length };
+    let bestRider = -1, bestDist = Infinity;
+    riders.forEach((r,ri) => {
+      if(usedRiders.has(ri)) return;
+      const d = dist(centroid, r);
+      if(d < bestDist){ bestDist=d; bestRider=ri; }
+    });
+    if(bestRider===-1) bestRider = ci % n;
+    usedRiders.add(bestRider);
+
+    const riderLabel = 'rider_'+String.fromCharCode(65+bestRider);
+    const shopIds = cluster.map(i=>'shop_'+(i+1));
+    const orderIds = cluster.map(i=>'order_'+(i+1));
+    const route = [...shopIds, ...orderIds];
+    assignments.push({ rider_id: riderLabel, shop_ids: shopIds, order_ids: orderIds, route });
+  });
+
+  return { assignments, rationale: 'greedy nearest-neighbor clustering' };
+}
+
+async function runAgent() {
+  if(!state){ alert('Press Reset first!'); return; }
+  stopFlag = false;
+  running = true;
+  document.getElementById('btn-run').style.display = 'none';
+  document.getElementById('btn-stop').style.display = 'inline-block';
+
+  const maxSteps = currentTask==='easy'?5:currentTask==='medium'?8:10;
+  const speed = parseInt(document.getElementById('speed-select').value);
+
+  for(let step=0; step<maxSteps && !stopFlag; step++){
+    const action = buildGreedyAction(state);
+    document.getElementById('loading').style.display = 'inline-block';
+    try {
+      const result = await api('/step','POST',action);
+      document.getElementById('loading').style.display = 'none';
+      const reward = result.reward || 0;
+      episodeRewards.push(reward);
+      state = result.observation || state;
+      document.getElementById('step-counter').textContent = state.step || (step+1);
+      drawMap(state, action);
+      updateStats(result, state);
+      renderAssignments(action, reward);
+      const rewardClass = reward>=0.7?'green':reward>=0.4?'amber':'red';
+      addLog('step', 'Step '+(step+1)+' — reward: <span class="stat-value '+rewardClass+'">'+reward.toFixed(4)+'</span>');
+      if(result.done){ addLog('done','✓ Episode complete!'); updateFinalScore(); break; }
+    } catch(e) {
+      document.getElementById('loading').style.display = 'none';
+      addLog('error','Step error: '+e.message); break;
+    }
+    await sleep(speed);
+  }
+  if(!stopFlag && episodeRewards.length>0) updateFinalScore();
+  running = false;
+  document.getElementById('btn-run').style.display = 'inline-block';
+  document.getElementById('btn-stop').style.display = 'none';
+}
+
+function stopAgent(){ stopFlag=true; running=false; document.getElementById('btn-run').style.display='inline-block'; document.getElementById('btn-stop').style.display='none'; }
+const sleep = ms => new Promise(r=>setTimeout(r,ms));
+
+function updateFinalScore(){
+  if(!episodeRewards.length) return;
+  const avg = episodeRewards.reduce((a,b)=>a+b,0)/episodeRewards.length;
+  addLog('reward','📊 Episode score: '+avg.toFixed(3)+' (mean of '+episodeRewards.length+' steps)');
+}
+
+function updateStats(result, obs){
+  if(!obs) return;
+  const score = episodeRewards.length ? (episodeRewards.reduce((a,b)=>a+b,0)/episodeRewards.length).toFixed(3) : '—';
+  const lastR = episodeRewards.length ? episodeRewards[episodeRewards.length-1].toFixed(4) : '—';
+  const rClass = episodeRewards.length ? (episodeRewards[episodeRewards.length-1]>=0.7?'green':episodeRewards[episodeRewards.length-1]>=0.4?'amber':'red') : '';
+  document.getElementById('stats-area').innerHTML = `
+    <div class="stat-row"><span class="stat-label">Task</span><span class="stat-value">${obs.task_name}</span></div>
+    <div class="stat-row"><span class="stat-label">N entities</span><span class="stat-value">${obs.n_entities}</span></div>
+    <div class="stat-row"><span class="stat-label">Step</span><span class="stat-value">${obs.step}</span></div>
+    <div class="stat-row"><span class="stat-label">Last reward</span><span class="stat-value ${rClass}">${lastR}</span></div>
+    <div class="stat-row"><span class="stat-label">Episode score</span><span class="stat-value green">${score}</span></div>
+    <div class="stat-row"><span class="stat-label">Cluster radius</span><span class="stat-value">${obs.cluster_radius} km</span></div>
+    ${obs.last_action_error?`<div class="stat-row"><span class="stat-label" style="color:#f87171;">Error</span><span style="font-size:11px;color:#f87171;">${obs.last_action_error}</span></div>`:''}
+    ${episodeRewards.length>0?`<div style="margin-top:8px;font-size:11px;color:#4b5563;">Reward history</div><div class="reward-bar"><div class="reward-fill" style="width:${(episodeRewards[episodeRewards.length-1]*100).toFixed(1)}%;background:${episodeRewards[episodeRewards.length-1]>=0.7?'#059669':episodeRewards[episodeRewards.length-1]>=0.4?'#d97706':'#dc2626'};"></div></div>`:''}
+  `;
+}
+
+function renderAssignments(action, reward){
+  if(!action||!action.assignments) return;
+  const html = action.assignments.map((a,i)=>`
+    <div class="assignment-card" style="border-left-color:${COLORS[i%COLORS.length]};">
+      <div style="font-size:12px;font-weight:600;color:${COLORS[i%COLORS.length]};margin-bottom:4px;">${a.rider_id}</div>
+      <div style="font-size:11px;color:#9ca3af;">Shops: ${a.shop_ids.join(', ')}</div>
+      <div style="font-size:11px;color:#9ca3af;">Orders: ${a.order_ids.join(', ')}</div>
+      <div style="font-size:11px;color:#6b7280;margin-top:4px;">Route: ${a.route.join(' → ')}</div>
+    </div>`).join('');
+  document.getElementById('assignments-area').innerHTML = html || '<div style="font-size:12px;color:#4b5563;">No assignments.</div>';
+}
+
+function addLog(type, msg){
+  const d = document.createElement('div');
+  d.className = 'log-entry log-'+type;
+  d.innerHTML = msg;
+  const area = document.getElementById('log-area');
+  area.insertBefore(d, area.firstChild);
+  if(area.children.length > 30) area.removeChild(area.lastChild);
+}
+
+function drawMap(obs, action){
+  const canvas = document.getElementById('map-canvas');
+  const W = canvas.width = canvas.offsetWidth;
+  const H = canvas.height = canvas.offsetHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,W,H);
+
+  if(!obs||!obs.orders||!obs.orders.length){ 
+    ctx.fillStyle='#374151'; ctx.font='16px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('Press Reset Episode to start',W/2,H/2); return; 
+  }
+
+  const PAD = 48;
+  const toX = x => PAD + (x/10)*(W-2*PAD);
+  const toY = y => H-PAD - (y/10)*(H-2*PAD);
+
+  // Grid
+  ctx.strokeStyle='#1f2130'; ctx.lineWidth=1;
+  for(let i=0;i<=10;i++){
+    const gx=toX(i), gy=toY(i);
+    ctx.beginPath(); ctx.moveTo(gx,PAD); ctx.lineTo(gx,H-PAD); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(PAD,gy); ctx.lineTo(W-PAD,gy); ctx.stroke();
+  }
+  ctx.fillStyle='#374151'; ctx.font='10px sans-serif'; ctx.textAlign='center';
+  for(let i=0;i<=10;i+=2){
+    ctx.fillText(i, toX(i), H-PAD+14);
+    ctx.textAlign='right'; ctx.fillText(i, PAD-6, toY(i)+4); ctx.textAlign='center';
+  }
+
+  // Cluster regions (dashed circles)
+  const radius = obs.cluster_radius || 1.0;
+  const pixR = (radius/10)*(W-2*PAD);
+  const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+  const parent = [...Array(obs.n_entities).keys()];
+  const find = x => { while(parent[x]!==x){parent[x]=parent[parent[x]];x=parent[x];}return x; };
+  const union = (a,b) => { parent[find(a)]=find(b); };
+  for(let i=0;i<obs.n_entities;i++) for(let j=i+1;j<obs.n_entities;j++) if(dist(obs.orders[i],obs.orders[j])<=radius) union(i,j);
+  const groups = {};
+  for(let i=0;i<obs.n_entities;i++){const r=find(i);(groups[r]=groups[r]||[]).push(i);}
+  Object.values(groups).forEach((g,gi)=>{
+    if(g.length<2) return;
+    const cx=g.reduce((s,i)=>s+obs.orders[i].x,0)/g.length;
+    const cy=g.reduce((s,i)=>s+obs.orders[i].y,0)/g.length;
+    let maxD=0; g.forEach(i=>{ maxD=Math.max(maxD,dist({x:cx,y:cy},obs.orders[i])); });
+    const pr = ((maxD+radius*0.4)/10)*(W-2*PAD);
+    ctx.beginPath(); ctx.arc(toX(cx),toY(cy),pr,0,Math.PI*2);
+    ctx.strokeStyle='#6366f1'; ctx.setLineDash([5,4]); ctx.lineWidth=1.5; ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='rgba(99,102,241,0.05)'; ctx.fill();
+  });
+
+  // Route lines
+  if(action&&action.assignments){
+    action.assignments.forEach((a,ai)=>{
+      const color = COLORS[ai%COLORS.length];
+      const riderIdx = a.rider_id.charCodeAt(a.rider_id.length-1)-65;
+      const rider = obs.riders[riderIdx] || obs.riders[0];
+      const points = [{x:rider.x,y:rider.y}];
+      a.route.forEach(id=>{
+        if(id.startsWith('shop_')){const i=parseInt(id.split('_')[1])-1;if(obs.shops[i])points.push(obs.shops[i]);}
+        else if(id.startsWith('order_')){const i=parseInt(id.split('_')[1])-1;if(obs.orders[i])points.push(obs.orders[i]);}
+      });
+      ctx.beginPath(); ctx.moveTo(toX(points[0].x),toY(points[0].y));
+      for(let i=1;i<points.length;i++) ctx.lineTo(toX(points[i].x),toY(points[i].y));
+      ctx.strokeStyle=color; ctx.lineWidth=1.5; ctx.globalAlpha=0.5; ctx.stroke(); ctx.globalAlpha=1;
+      // Arrowheads
+      for(let i=1;i<points.length;i++){
+        const ax=toX(points[i-1].x), ay=toY(points[i-1].y);
+        const bx=toX(points[i].x), by=toY(points[i].y);
+        const angle=Math.atan2(by-ay,bx-ax);
+        const mx=(ax+bx)/2, my=(ay+by)/2;
+        ctx.beginPath(); ctx.moveTo(mx,my);
+        ctx.lineTo(mx-10*Math.cos(angle-0.4),my-10*Math.sin(angle-0.4));
+        ctx.lineTo(mx-10*Math.cos(angle+0.4),my-10*Math.sin(angle+0.4));
+        ctx.closePath(); ctx.fillStyle=color; ctx.globalAlpha=0.6; ctx.fill(); ctx.globalAlpha=1;
+      }
+    });
+  }
+
+  // Orders (blue circles)
+  obs.orders.forEach((o,i)=>{
+    const x=toX(o.x), y=toY(o.y);
+    ctx.beginPath(); ctx.arc(x,y,8,0,Math.PI*2);
+    ctx.fillStyle='#1e3a5f'; ctx.fill();
+    ctx.strokeStyle='#60a5fa'; ctx.lineWidth=2; ctx.stroke();
+    ctx.fillStyle='#93c5fd'; ctx.font='bold 9px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(i+1,x,y);
+  });
+
+  // Shops (orange squares)
+  obs.shops.forEach((s,i)=>{
+    const x=toX(s.x), y=toY(s.y);
+    const sz=9;
+    ctx.fillStyle='#431407'; ctx.fillRect(x-sz,y-sz,sz*2,sz*2);
+    ctx.strokeStyle='#fb923c'; ctx.lineWidth=2; ctx.strokeRect(x-sz,y-sz,sz*2,sz*2);
+    ctx.fillStyle='#fed7aa'; ctx.font='bold 9px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(i+1,x,y);
+  });
+
+  // Riders (green diamonds)
+  obs.riders.forEach((r,i)=>{
+    const x=toX(r.x), y=toY(r.y);
+    const isActive = action && action.assignments.some(a=>a.rider_id===('rider_'+String.fromCharCode(65+i)));
+    ctx.beginPath(); ctx.moveTo(x,y-11); ctx.lineTo(x+9,y); ctx.lineTo(x,y+11); ctx.lineTo(x-9,y); ctx.closePath();
+    ctx.fillStyle = isActive ? '#14532d' : '#1f2937';
+    ctx.fill();
+    ctx.strokeStyle = isActive ? '#4ade80' : '#374151'; ctx.lineWidth=2; ctx.stroke();
+    ctx.fillStyle = isActive ? '#86efac' : '#6b7280';
+    ctx.font='bold 9px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(String.fromCharCode(65+i),x,y);
+  });
+}
+
+// Canvas tooltip
+document.getElementById('map-canvas').addEventListener('mousemove', e=>{
+  if(!state) return;
+  const canvas = document.getElementById('map-canvas');
+  const rect = canvas.getBoundingClientRect();
+  const mx=e.clientX-rect.left, my=e.clientY-rect.top;
+  const W=canvas.width, H=canvas.height, PAD=48;
+  const toX=x=>PAD+(x/10)*(W-2*PAD), toY=y=>H-PAD-(y/10)*(H-2*PAD);
+  const tip = document.getElementById('tooltip');
+  let found=false;
+  const check=(pts,label,color,extra)=>{
+    pts.forEach((p,i)=>{
+      if(!found&&Math.hypot(toX(p.x)-mx,toY(p.y)-my)<14){
+        tip.style.display='block'; tip.style.left=(e.clientX+12)+'px'; tip.style.top=(e.clientY-8)+'px';
+        tip.innerHTML=`<strong style="color:${color}">${label}${i+1}</strong><br>x: ${p.x.toFixed(2)} km, y: ${p.y.toFixed(2)} km${extra?'<br>'+extra:''}`;
+        found=true;
+      }
+    });
+  };
+  check(state.orders,'order_','#60a5fa','');
+  check(state.shops,'shop_','#fb923c','');
+  state.riders.forEach((r,i)=>{
+    if(!found&&Math.hypot(toX(r.x)-mx,toY(r.y)-my)<14){
+      tip.style.display='block'; tip.style.left=(e.clientX+12)+'px'; tip.style.top=(e.clientY-8)+'px';
+      tip.innerHTML=`<strong style="color:#4ade80">rider_${String.fromCharCode(65+i)}</strong><br>x: ${r.x.toFixed(2)} km, y: ${r.y.toFixed(2)} km`;
+      found=true;
+    }
+  });
+  if(!found) tip.style.display='none';
+});
+document.getElementById('map-canvas').addEventListener('mouseleave',()=>{ document.getElementById('tooltip').style.display='none'; });
+
+window.addEventListener('resize', ()=>{ if(state) drawMap(state,null); });
+
+checkHealth();
+drawMap(null, null);
+</script>
+</body>
+</html>

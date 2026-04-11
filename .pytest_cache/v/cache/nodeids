@@ -1,0 +1,12 @@
+[
+  "tests/test_env.py::test_easy_no_clusters",
+  "tests/test_env.py::test_grader_deterministic",
+  "tests/test_env.py::test_hard_has_conflict",
+  "tests/test_env.py::test_medium_has_clusters",
+  "tests/test_env.py::test_reset_returns_observation",
+  "tests/test_env.py::test_step_returns_valid_reward",
+  "tests/test_graders.py::test_easy_score_range",
+  "tests/test_graders.py::test_graders_deterministic",
+  "tests/test_graders.py::test_hard_score_range",
+  "tests/test_graders.py::test_medium_score_range"
+]

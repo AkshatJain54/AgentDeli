@@ -1,0 +1,19 @@
+@"
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.eggs/
+*.dll
+*.so
+*.dylib
+node_modules/
+.env
+"@ | Out-File -FilePath .gitignore -Encoding utf8

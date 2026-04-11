@@ -1,0 +1,21 @@
+name: delivery-routing-v1
+description: Last-mile delivery routing with spatial clustering, shop region conflict resolution, and rider assignment optimisation
+version: "1.0.0"
+author: MutualChargers01
+tags: [logistics, routing, spatial-reasoning, real-world, clustering]
+tasks:
+ - id: greedy_single_dispatch
+   difficulty: easy
+   description: Assign riders to shops and route to orders; no clustering needed
+   max_steps: 5
+   n_entities: 5
+ - id: batch_routing_clusters
+   difficulty: medium
+   description: Identify order clusters, batch orders per rider, minimise rider count
+   max_steps: 8
+   n_entities: 10
+ - id: conflict_optimal_routing
+   difficulty: hard
+   description: Full routing with overlapping shop regions; conflict resolution tie-breaking required
+   max_steps: 10
+   n_entities: 10
