@@ -1,4 +1,4 @@
-from delivery_env.env import DeliveryEnv
-from delivery_env.models import DeliveryObservation, DeliveryAction, DeliveryReward
+from .env import DeliveryEnv
+from .models import DeliveryObservation, DeliveryAction, StepReward
 
-__all__ = ["DeliveryEnv", "DeliveryObservation", "DeliveryAction", "DeliveryReward"]
+__all__ = ["DeliveryEnv", "DeliveryObservation", "DeliveryAction", "StepReward"]

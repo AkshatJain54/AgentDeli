@@ -1,175 +1,208 @@
-import asyncio
+"""
+Baseline inference script for AgentDeli.
+Uses OpenAI client to run agent against all four tasks.
+Emits EXACT [START] / [STEP] / [END] structured stdout logs.
+Must complete in < 20 minutes.
+"""
 import os
+import sys
 import json
-from typing import List, Optional
+import time
+
 from openai import OpenAI
-import httpx
 
-API_KEY = os.getenv("HF_TOKEN") or os.getenv("API_KEY") or "dummy"
-API_BASE_URL = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
-MODEL_NAME = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
-ENV_BASE_URL = os.getenv("ENV_BASE_URL", "http://localhost:7860")
+from delivery_env.env import DeliveryEnv
+from delivery_env.generator import compute_greedy_action
+from delivery_env.models import DeliveryAction
 
-TASKS = [
-   ("greedy_single_dispatch", "easy", 5),
-   ("batch_routing_clusters", "medium", 8),
-   ("conflict_optimal_routing", "hard", 10),
-]
+from graders.easy import grade as grade_easy
+from graders.medium import grade as grade_medium
+from graders.hard import grade as grade_hard
+from graders.super_hard import grade as grade_super_hard
 
-SYSTEM_PROMPT = """You are a last-mile delivery routing agent.
-You receive coordinates of orders, shops, and riders (all in km).
-Produce a routing plan minimising total distance and rider count.
+# --------------------------------------------------------------------------- #
+# Client / config
+# --------------------------------------------------------------------------- #
+client = OpenAI(
+    api_key=os.environ.get("OPENAI_API_KEY", "dummy"),
+    base_url=os.environ.get("API_BASE_URL", "https://api.openai.com/v1"),
+)
+MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o-mini")
+HF_TOKEN = os.environ.get("HF_TOKEN", "")
 
-Rules:
-1. Every order must be assigned to exactly one rider.
-2. Each shop must be visited BEFORE its orders are delivered.
-3. Cluster nearby orders (within 1 km) — serve with ONE rider.
-4. When two shop regions overlap, choose the one with fewer riders needed. If tied on riders, choose lower total internal shop distance.
-5. Route per rider: shops FIRST (nearest-neighbor), then orders (nearest-neighbor).
+TASKS = ["easy", "medium", "hard", "super_hard"]
+GRADERS = {
+    "easy": grade_easy,
+    "medium": grade_medium,
+    "hard": grade_hard,
+    "super_hard": grade_super_hard,
+}
 
-Respond with ONLY valid JSON — no markdown, no explanation:
-{
- "assignments": [
-   {
-     "rider_id": "rider_A",
-     "shop_ids": ["shop_2"],
-     "order_ids": ["order_5", "order_6"],
-     "route": ["shop_2", "order_5", "order_6"]
-   }
- ],
- "rationale": "one-line explanation"
-}"""
 
-def log_start(task, env, model):
-   print(f"[START] task={task} env={env} model={model}", flush=True)
+# --------------------------------------------------------------------------- #
+# LLM action (falls back to greedy on any failure)
+# --------------------------------------------------------------------------- #
 
-def log_step(step, action, reward, done, error):
-   action_str = json.dumps(action) if isinstance(action, dict) else str(action)
-   action_str = action_str.replace('\n', ' ')
-   error_val = error if error else "null"
-   print(f"[STEP] step={step} action={action_str} reward={reward:.2f} done={str(done).lower()} error={error_val}", flush=True)
+def get_llm_action(obs_dict: dict, task: str) -> dict:
+    """Use LLM to decide action. Falls back to greedy dict if LLM fails or returns garbage."""
+    try:
+        prompt = (
+            f"You are a delivery routing agent. Task difficulty: {task}. "
+            f"You have {len(obs_dict['riders'])} riders, "
+            f"{len(obs_dict['shops'])} shops, "
+            f"{len(obs_dict['undelivered_orders'])} undelivered orders. "
+            f"Assign each rider to exactly one shop and its orders. "
+            f"Respond ONLY in JSON (no markdown): "
+            f'{{\"assignments\": {{\"rider_id\": {{\"shop_id\": \"shop_X\", \"order_ids\": [\"order_Y\"]}}}}}}. '
+            f"Available riders: {[r['id'] for r in obs_dict['riders']]}. "
+            f"Shops and their orders: {[{'id': s['id'], 'orders': s['order_ids']} for s in obs_dict['shops']]}."
+        )
+        response = client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=600,
+        )
+        text = response.choices[0].message.content.strip()
+        text = text.replace("```json", "").replace("```", "").strip()
+        data = json.loads(text)
+        result = data.get("assignments", {})
+        if isinstance(result, dict) and result:
+            return result
+    except Exception:
+        pass
+    return {}  # Signal to caller: use greedy fallback
 
-def log_end(success, steps, score, rewards):
-   rewards_str = ",".join(f"{r:.2f}" for r in rewards)
-   print(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}", flush=True)
 
-def build_user_prompt(obs: dict, history: List[str]) -> str:
-   orders = obs.get("orders", [])
-   shops = obs.get("shops", [])
-   riders = obs.get("riders", [])
-  
-   orders_str = "\n".join(f"  order_{i+1}: ({o['x']:.2f}, {o['y']:.2f}) km" for i, o in enumerate(orders))
-   shops_str = "\n".join(f"  shop_{i+1}: ({s['x']:.2f}, {s['y']:.2f}) km" for i, s in enumerate(shops))
-   riders_str = "\n".join(f"  rider_{chr(65+i)}: ({r['x']:.2f}, {r['y']:.2f}) km" for i, r in enumerate(riders))
-  
-   history_str = "\n".join(history[-3:]) if history else "None"
-   error_str = f"\nLast error: {obs.get('last_action_error')}" if obs.get("last_action_error") else ""
-  
-   return f"""Step {obs.get('step', 1)} | Task: {obs.get('task_name')} | N = {obs.get('n_entities')}
+# --------------------------------------------------------------------------- #
+# Single task run
+# --------------------------------------------------------------------------- #
 
-ORDER ADDRESSES:
-{orders_str}
+def run_task(task: str) -> dict:
+    env = DeliveryEnv()
+    obs = env.reset(task=task)
 
-SHOP LOCATIONS:
-{shops_str}
+    # [START] — EXACT required format
+    start_log = {
+        "task": task,
+        "n_entities": len(obs.orders),
+        "n_orders": len(obs.orders),
+        "n_shops": len(obs.shops),
+        "n_riders": len(obs.riders),
+        "difficulty": obs.difficulty,
+    }
+    print(f"[START] {json.dumps(start_log)}", flush=True)
 
-RIDER POSITIONS:
-{riders_str}
+    episode_rewards = []
+    step = 0
+    done = False
+    total_delivered = 0
 
-RECENT HISTORY:
-{history_str}{error_str}
+    while not done and step < 20:
+        step += 1
 
-Produce your routing plan now."""
+        # Build obs dict for LLM prompt
+        obs_dict = {
+            "orders": [
+                {"id": o.id, "x": o.position.x, "y": o.position.y}
+                for o in obs.orders
+            ],
+            "shops": [
+                {"id": s.id, "order_ids": s.order_ids}
+                for s in obs.shops
+            ],
+            "riders": [
+                {"id": r.id}
+                for r in obs.riders
+                if r.available
+            ],
+            "undelivered_orders": obs.undelivered_orders,
+        }
 
-def get_model_action(client: OpenAI, obs: dict, history: List[str]) -> dict:
-   user_prompt = build_user_prompt(obs, history)
-   try:
-       completion = client.chat.completions.create(
-           model=MODEL_NAME,
-           messages=[
-               {"role": "system", "content": SYSTEM_PROMPT},
-               {"role": "user", "content": user_prompt},
-           ],
-           temperature=0.3,
-           max_tokens=1000,
-           stream=False,
-       )
-       text = (completion.choices[0].message.content or "").strip()
-       text = text.replace("```json", "").replace("```", "").strip()
-       return json.loads(text)
-   except Exception as e:
-       print(f"[DEBUG] Model error: {e}", flush=True)
-       n = obs.get("n_entities", 5)
-       return {
-           "assignments": [
-               {
-                   "rider_id": f"rider_{chr(65+i)}",
-                   "shop_ids": [f"shop_{i+1}"],
-                   "order_ids": [f"order_{i+1}"],
-                   "route": [f"shop_{i+1}", f"order_{i+1}"]
-               }
-               for i in range(n)
-           ],
-           "rationale": "fallback one-to-one assignment"
-       }
+        # Try LLM, fall back to greedy
+        llm_assignments = get_llm_action(obs_dict, task)
+        if not llm_assignments:
+            llm_assignments = compute_greedy_action(env._state)
 
-async def run_task(client: OpenAI, http_client: httpx.AsyncClient, task_name: str, task_difficulty: str, max_steps: int):
-   BENCHMARK = "delivery-routing-v1"
-   rewards = []
-   steps_taken = 0
-   score = 0.0
-   success = False
-   history = []
-  
-   log_start(task=task_name, env=BENCHMARK, model=MODEL_NAME)
-  
-   try:
-       reset_resp = await http_client.post(f"{ENV_BASE_URL}/reset", params={"task_name": task_difficulty})
-       obs = reset_resp.json()
-       if "observation" in obs:
-           obs = obs["observation"]
-          
-       done = False
-       for step in range(1, max_steps + 1):
-           if done:
-               break
-              
-           action_dict = get_model_action(client, obs, history)
-           step_resp = await http_client.post(f"{ENV_BASE_URL}/step", json=action_dict, timeout=30.0)
-           step_result = step_resp.json()
-          
-           reward = float(step_result.get("reward", 0.0))
-           done = step_result.get("done", False)
-           error = step_result.get("info", {}).get("error", None)
-          
-           new_obs = step_result.get("observation", obs)
-           if isinstance(new_obs, dict):
-               obs = new_obs
-              
-           rewards.append(reward)
-           steps_taken = step
-           log_step(step=step, action=action_dict, reward=reward, done=done, error=error)
-           history.append(f"Step {step}: reward={reward:.2f}")
-          
-           if done:
-               break
-              
-       score = sum(rewards) / len(rewards) if rewards else 0.0
-       score = min(max(score, 0.0), 1.0)
-       success = score >= 0.1
-      
-   except Exception as e:
-       print(f"[DEBUG] Task error: {e}", flush=True)
-   finally:
-       log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
-      
-   return score
+        action = DeliveryAction(assignments=llm_assignments)
+        obs, reward, done, info = env.step(action)
 
-async def main():
-   client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
-   async with httpx.AsyncClient(timeout=60.0) as http_client:
-       for task_name, task_difficulty, max_steps in TASKS:
-           await run_task(client, http_client, task_name, task_difficulty, max_steps)
+        total_delivered = reward.orders_delivered
+        episode_rewards.append(reward.value)
+
+        # [STEP] — EXACT required format
+        step_log = {
+            "step": step,
+            "action": {"assignments": list(llm_assignments.keys())},
+            "reward": round(reward.value, 4),
+            "obs": {
+                "delivered": reward.orders_delivered,
+                "total": reward.orders_total,
+                "drill": reward.drills_taken,
+                "accuracy": round(reward.accuracy, 2),
+            },
+        }
+        print(f"[STEP] {json.dumps(step_log)}", flush=True)
+
+    # Grade the episode
+    all_orders = env._state.get("orders", [])
+    episode_data = {
+        "orders_delivered": total_delivered,
+        "orders_total": len(all_orders),
+        "riders_used": len(
+            [
+                a
+                for a in env._state.get("assignments", {}).values()
+                if a.get("shop_id")
+            ]
+        ),
+        "n_riders": len(env._state.get("riders", [])),
+        "drills_taken": obs.current_drill,
+        "absolute_riders": obs.absolute_riders,
+    }
+
+    grader = GRADERS[task]
+    final_score = grader(episode_data)
+
+    # [END] — EXACT required format
+    end_log = {
+        "score": round(final_score, 4),
+        "accuracy": round(
+            (total_delivered / max(len(all_orders), 1)) * 100, 2
+        ),
+        "drills": obs.current_drill,
+        "difficulty": task,
+        "riders_used": episode_data["riders_used"],
+        "absolute_riders": obs.absolute_riders,
+    }
+    print(f"[END] {json.dumps(end_log)}", flush=True)
+
+    return {"task": task, "score": final_score, "episode_data": episode_data}
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+
+def main():
+    print("=== AgentDeli Baseline Inference ===", flush=True)
+    results = {}
+
+    for task in TASKS:
+        print(f"\n--- Running task: {task} ---", flush=True)
+        try:
+            result = run_task(task)
+            results[task] = result["score"]
+        except Exception as e:
+            print(f"[ERROR] Task {task} failed: {e}", flush=True)
+            results[task] = 0.0
+        time.sleep(0.5)
+
+    print("\n=== FINAL SCORES ===", flush=True)
+    for task, score in results.items():
+        print(f"{task}: {score:.4f}", flush=True)
+
+    return results
+
 
 if __name__ == "__main__":
-   asyncio.run(main())
+    main()

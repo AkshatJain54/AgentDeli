@@ -1,71 +1,74 @@
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
-import uvicorn
-import traceback
+"""FastAPI server exposing OpenEnv-compliant endpoints for AgentDeli."""
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+import os
 
-from delivery_env.env import DeliveryEnv
-from delivery_env.models import DeliveryAction
+from .env import DeliveryEnv
+from .models import DeliveryAction
 
-app = FastAPI(title="DeliveryEnv", description="Last-mile delivery routing RL environment", version="1.0.0")
+app = FastAPI(title="AgentDeli", version="1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 env = DeliveryEnv()
+
 
 @app.get("/")
 async def root():
-    return {
-        "name": "delivery-routing-v1",
-        "description": "Last-mile delivery routing RL environment",
-        "endpoints": {
-            "reset": "POST /reset?task_name=easy|medium|hard",
-            "step": "POST /step",
-            "state": "GET /state",
-            "health": "GET /health"
-        },
-        "tasks": ["greedy_single_dispatch", "batch_routing_clusters", "conflict_optimal_routing"]
-    }
+    if os.path.exists("static/index.html"):
+        return FileResponse("static/index.html")
+    return {"status": "AgentDeli running", "version": "1.0"}
+
 
 @app.get("/health")
 async def health():
     return {"status": "ok"}
 
-@app.post("/reset")
-async def reset(task_name: str = "easy"):
+
+@app.get("/reset")
+async def reset(
+    task: str = "easy",
+    n_orders: int = None,
+    n_shops: int = None,
+    n_riders: int = None,
+):
     try:
-        result = env.reset(task_name)
-        if hasattr(result, 'model_dump'):
-            return result.model_dump()
-        return result
+        obs = env.reset(
+            task=task, n_orders=n_orders, n_shops=n_shops, n_riders=n_riders
+        )
+        return obs.model_dump()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.post("/step")
-async def step(request: Request):
+async def step(action: DeliveryAction):
     try:
-        body = await request.json()
-        action = DeliveryAction(**body)
-        result = env.step(action)
-        if hasattr(result, 'model_dump'):
-            return result.model_dump()
-        return result
+        obs, reward, done, info = env.step(action)
+        return {
+            "observation": obs.model_dump(),
+            "reward": reward.model_dump(),
+            "done": done,
+            "info": info,
+        }
     except Exception as e:
-        return JSONResponse(
-            status_code=200,
-            content={
-                "observation": env.state(),
-                "reward": 0.0,
-                "done": False,
-                "info": {"error": str(e)}
-            }
-        )
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/state")
-async def state():
+async def get_state():
     try:
         return env.state()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=7860)
 
-# Module entry point for python -m delivery_env.server
-# uvicorn is called via __main__ above
+@app.get("/tasks")
+async def list_tasks():
+    return {"tasks": ["easy", "medium", "hard", "super_hard"]}

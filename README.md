@@ -1,98 +1,170 @@
 ---
-title: Delivery Routing Env
-emoji: 🚴
-colorFrom: red
-colorTo: blue
+title: AgentDeli
+emoji: 🚚
+colorFrom: indigo
+colorTo: cyan
 sdk: docker
 pinned: false
 tags:
- - openenv
+  - openenv
+  - delivery
+  - routing
+  - logistics
+  - reinforcement-learning
 ---
-# DeliveryEnv — Last-Mile Delivery Routing Environment
+
+# 🚚 AgentDeli — Adaptive Last-Mile Delivery Routing Environment
+
 **OpenEnv × Meta × HuggingFace Hackathon Submission**
-A real-world RL environment where an LLM agent must optimally assign riders to shops and order clusters, minimising total travel distance across a dynamic city map. Inspired by how Swiggy, Blinkit, Zepto, and Dunzo dispatch riders every second.
+
+AgentDeli is a real-world AI logistics environment where an agent learns to optimally assign delivery riders to shops and customer order addresses on a 10×10 km city grid. It simulates how platforms like Swiggy, Blinkit, and DoorDash dispatch riders every second.
+
+---
+
 ## Environment ID
-`delivery-routing-v1`
+
+`AgentDeli`
+
+---
+
 ## Observation Space
-At each step the agent receives:
-* `orders`: List of N customer coordinates (x, y) in km — indexed order_1..order_N
-* `shops`: List of N shop coordinates (x, y) in km — indexed shop_1..shop_N
-* `riders`: List of N rider coordinates (x, y) in km — indexed rider_A..rider_Z
-* `task_name`: "easy" | "medium" | "hard"
-* `n_entities`: N (equal count for all three lists)
-* `cluster_radius`: 1.0 km (fixed constant)
-* `step`: current step number
-* `last_action_error`: error string from last action, or null
+
+```python
+DeliveryObservation:
+  orders:             List[OrderEntity]   # id, position(x,y), shop_id
+  shops:              List[ShopEntity]    # id, position(x,y), order_ids
+  riders:             List[RiderEntity]   # id, position(x,y), available
+  order_regions:      List[Region]        # circular clusters of orders
+  shop_regions:       List[Region]        # circular clusters of shops
+  assignments:        Dict[rider_id, {shop_id, order_ids}]
+  delivered_orders:   List[str]
+  undelivered_orders: List[str]
+  current_drill:      int
+  current_step:       int
+  difficulty:         str                 # easy | medium | hard | super_hard
+  absolute_riders:    int                 # hidden minimum riders (always 1km)
+  episode_score:      float               # 0.0 – 1.0
+  accuracy:           float               # 0–100 %
+```
+
+---
+
 ## Action Space
+
 ```json
 {
- "assignments": [
-   {
-     "rider_id": "rider_A",
-     "shop_ids": ["shop_2"],
-     "order_ids": ["order_5", "order_6"],
-     "route": ["shop_2", "order_5", "order_6"]
-   }
- ],
- "rationale": "brief one-line explanation"
+  "assignments": {
+    "rider_0": { "shop_id": "shop_2", "order_ids": ["order_5", "order_6"] },
+    "rider_1": { "shop_id": "shop_0", "order_ids": ["order_1"] }
+  }
 }
 ```
-**Rules:**
-1. Every order assigned to exactly one rider
-2. Shops appear in route BEFORE their orders
-3. Cluster nearby orders (within 1 km) — serve with ONE rider
-4. When shop regions overlap, choose fewer-riders config, then lower distance
-5. Route: shops first (nearest-neighbor), then orders (nearest-neighbor)
-R = 0.35 × coverage_score
-0.30 × distance_penalty
-0.15 × rider_penalty
-0.15 × batch_bonus
-0.05 × conflict_penalty
-R ∈ [0.0, 1.0]. Episode score = mean(R) across all steps.
-| Component | Formula | Weight |
-|-----------|---------|--------|
-| coverage_score | orders_covered / N | α = 0.35 |
-| distance_penalty | total_km / max_possible_km | β = 0.30 |
-| rider_penalty | riders_used / N | γ = 0.15 |
-| batch_bonus | avg_orders_per_rider / max_batch | δ = 0.15 |
-| conflict_penalty | unresolved / total_conflicts | ε = 0.05 |
-## Tasks
-| Task ID | Difficulty | N | Description |
-|---------|-----------|---|-------------|
-| greedy_single_dispatch | Easy | 5 | No clustering. Assign nearest rider to each shop. Score 1.0 if distance ≤ 110% optimal. |
-| batch_routing_clusters | Medium | 10 | 2-3 clear clusters. Must batch per rider. Score 1.0 for correct batching + minimal riders. |
-| conflict_optimal_routing | Hard | 10 | Overlapping shop regions. Full conflict resolution required. Score 1.0 for optimal region + minimal riders. |
-## Conflict Resolution (Hard Task)
-When two shop regions share common shops:
-1. **Fewer riders wins** — prefer the region letting one rider serve all shops + orders in same order region
-2. **Lower distance wins** — if rider count ties, prefer lower total internal shop distance
-**Example:** Regions {shop_2, shop_5} and {shop_5, shop_6} both contain shop_5. If {shop_5, shop_6} allows one rider to handle both shops and orders 5&6 (same order region), while {shop_2, shop_5} needs two riders → choose {shop_5, shop_6}.
-## Baseline Scores
-| Policy | Easy | Medium | Hard |
-|--------|------|--------|------|
-| Random | ~0.15 | ~0.15 | ~0.10 |
-| Greedy | ~0.60 | ~0.55 | ~0.50 |
-| Optimal | ~0.90 | ~0.88 | ~0.85 |
-## API Endpoints
-* `GET /` — Welcome + endpoint listing
-* `GET /health` — Health check → `{"status": "ok"}`
-* `POST /reset?task_name=easy` — Start new episode → observation
-* `POST /step` — Submit DeliveryAction → observation + reward + done
-* `GET /state` — Current environment state
-## Setup
-```bash
-# Docker
-docker build -t delivery-env .
-docker run -p 7860:7860 delivery-env
-# Local
-pip install -r requirements.txt
-python app.py
+
+---
+
+## Reward Function
+
+| Event | Reward |
+|-------|--------|
+| Each order delivered | +0.30 |
+| Each rider used efficiently | +0.10 |
+| Each idle rider (orders remain) | −0.10 |
+| Each order still undelivered | −0.20 |
+| All orders in exactly 1 drill | +0.20 bonus |
+| Extra drill penalty | −0.05 × (drills − 1) |
+
+**Episode score** (0.0 – 1.0):
 ```
-## Environment Variables
-API_BASE_URL=https://router.huggingface.co/v1
-MODEL_NAME=Qwen/Qwen2.5-72B-Instruct
-HF_TOKEN=your_token_here
-## Run Inference
+score = (delivered/total) × 0.6
+      + (riders_saved/total_riders) × 0.2
+      + (1/drills) × 0.2
+```
+
+---
+
+## Tasks & Difficulty
+
+| Task | Rider Ratio | Region Radius | Description |
+|------|-------------|---------------|-------------|
+| `easy` | ≥ 100% of minimum | 1.0 km | Baseline. All orders deliverable in 1 drill. |
+| `medium` | 45–99% of minimum | 1.5 km | Some orders may need a second drill. |
+| `hard` | 20–44% of minimum | 2.0 km | Multi-drill expected. |
+| `super_hard` | < 20% of minimum | 2.5 km | Maximum challenge — any delivery is a win. |
+
+Thresholds adapt over episodes using LLM reasoning stored in `agent_memory.json`.
+
+---
+
+## Drill Logic
+
+- **Drill 1**: Riders pick up from shops → deliver to order addresses. Undelivered orders remain.
+- **Drill 2+**: Positions of *delivered* order addresses become new rider start positions. Re-run full algorithm on remaining orders.
+- Repeat until all orders delivered or no progress in a drill.
+
+---
+
+## Circular Region Clustering
+
+Regions are computed using a pure-Python seed-expand algorithm (no sklearn):
+1. Find entity with most neighbors within radius.
+2. Expand circle around seed to collect all entities within radius.
+3. Compute centroid → true center of region.
+4. Repeat for unassigned entities.
+
+---
+
+## Baseline Scores
+
+| Policy | Easy | Medium | Hard | Super Hard |
+|--------|------|--------|------|-----------|
+| Greedy | ~0.72 | ~0.58 | ~0.42 | ~0.20 |
+| LLM-assisted | ~0.80 | ~0.65 | ~0.50 | ~0.25 |
+
+---
+
+## Setup
+
 ```bash
-python inference.py
+# Docker (production)
+docker build -t agent-deli .
+docker run -p 7860:7860 agent-deli
+
+# Local development
+pip install -r requirements.txt
+python app.py        # Gradio UI
+python inference.py  # Baseline inference
+```
+
+## Environment Variables (set in HF Space settings)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `OPENAI_API_KEY` | OpenAI-compatible API key | `dummy` |
+| `API_BASE_URL` | API base URL | `https://api.openai.com/v1` |
+| `MODEL_NAME` | Model for LLM actions | `gpt-4o-mini` |
+| `HF_TOKEN` | Hugging Face token | — |
+
+---
+
+## File Structure
+
+```
+AgentDeli/
+├── app.py                  # Gradio interactive UI  (port 7860)
+├── inference.py            # Baseline inference script
+├── openenv.yaml            # Environment spec
+├── agent_memory.json       # Adaptive difficulty memory
+├── requirements.txt
+├── Dockerfile
+├── delivery_env/
+│   ├── __init__.py
+│   ├── env.py              # DeliveryEnv (reset / step / state)
+│   ├── models.py           # Pydantic models
+│   ├── generator.py        # Clustering + assignment algorithms
+│   └── server.py           # FastAPI server
+└── graders/
+    ├── easy.py
+    ├── medium.py
+    ├── hard.py
+    └── super_hard.py
 ```

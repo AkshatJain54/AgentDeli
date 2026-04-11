@@ -1,0 +1,57 @@
+{
+  "total_episodes": 4,
+  "avg_accuracy": 50.0,
+  "difficulty_thresholds": {
+    "easy_min_ratio": 1.0,
+    "medium_min_ratio": 0.45,
+    "hard_min_ratio": 0.2
+  },
+  "radius_config": {
+    "easy": 1.0,
+    "medium": 1.5,
+    "hard": 2.0,
+    "super_hard": 2.5
+  },
+  "episodes": [
+    {
+      "difficulty": "medium",
+      "n_orders": 5,
+      "n_riders": 4,
+      "absolute_riders": 5,
+      "delivered": 5,
+      "drills": 2,
+      "score": 0.7,
+      "accuracy": 100.0
+    },
+    {
+      "difficulty": "medium",
+      "n_orders": 10,
+      "n_riders": 3,
+      "absolute_riders": 10,
+      "delivered": 4,
+      "drills": 3,
+      "score": 0.0,
+      "accuracy": 40.0
+    },
+    {
+      "difficulty": "hard",
+      "n_orders": 10,
+      "n_riders": 1,
+      "absolute_riders": 10,
+      "delivered": 4,
+      "drills": 5,
+      "score": 0.0,
+      "accuracy": 40.0
+    },
+    {
+      "difficulty": "super_hard",
+      "n_orders": 15,
+      "n_riders": 1,
+      "absolute_riders": 13,
+      "delivered": 3,
+      "drills": 4,
+      "score": 0.0,
+      "accuracy": 20.0
+    }
+  ]
+}

@@ -1,21 +1,41 @@
-name: delivery-routing-v1
-description: Last-mile delivery routing with spatial clustering, shop region conflict resolution, and rider assignment optimisation
-version: "1.0.0"
-author: MutualChargers01
-tags: [logistics, routing, spatial-reasoning, real-world, clustering]
+name: AgentDeli
+version: "1.0"
+description: >
+  Last-mile delivery routing environment. An AI agent learns to assign
+  delivery riders to shops and order addresses on a city map. Simulates
+  real logistics dispatch optimization with adaptive difficulty.
+tags:
+  - openenv
+  - delivery
+  - routing
+  - logistics
+  - reinforcement-learning
+  - real-world
+observation_space:
+  type: dict
+  description: >
+    Dict containing: orders (list of {id, x, y}), shops (list of {id, x, y}),
+    riders (list of {id, x, y, available}), order_regions (list of {id, center_x,
+    center_y, radius, member_order_ids}), shop_regions (list of {id, center_x,
+    center_y, radius, member_shop_ids}), assignments (dict rider_id->shop_id),
+    delivered_orders (list of order_ids), undelivered_orders (list of order_ids),
+    current_drill (int), current_step (int), difficulty (str), episode_score (float)
+action_space:
+  type: dict
+  description: >
+    Dict: assignments = {rider_id: {shop_id: str, order_ids: list[str]}}
+    Each rider is assigned to one shop and a list of order addresses to deliver.
+reward_range: [-1.0, 1.0]
 tasks:
- - id: greedy_single_dispatch
-   difficulty: easy
-   description: Assign riders to shops and route to orders; no clustering needed
-   max_steps: 5
-   n_entities: 5
- - id: batch_routing_clusters
-   difficulty: medium
-   description: Identify order clusters, batch orders per rider, minimise rider count
-   max_steps: 8
-   n_entities: 10
- - id: conflict_optimal_routing
-   difficulty: hard
-   description: Full routing with overlapping shop regions; conflict resolution tie-breaking required
-   max_steps: 10
-   n_entities: 10
+  - name: easy
+    description: "Riders >= absolute minimum needed. 1km regions. Learning baseline."
+    n_entities: 5
+  - name: medium
+    description: "Riders 45-99% of minimum needed. 1.5km regions. Multi-drill possible."
+    n_entities: 10
+  - name: hard
+    description: "Riders 20-44% of minimum. 2km regions. Multi-drill expected."
+    n_entities: 10
+  - name: super_hard
+    description: "Riders < 20% of minimum. 2.5km regions. Maximum challenge."
+    n_entities: 15
