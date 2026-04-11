@@ -1,7 +1,9 @@
-﻿pydantic==2.10.6
+﻿fastapi==0.110.0
+uvicorn==0.29.0
+gradio==4.44.0
+pydantic==2.10.6
 openai==1.30.0
 numpy==1.26.4
 matplotlib==3.8.4
 python-dotenv==1.0.1
 requests==2.31.0
-gradio==4.44.0
