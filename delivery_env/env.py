@@ -8,8 +8,6 @@ import os
 import random
 from typing import Any, Dict, List, Optional, Tuple
 
-from openai import OpenAI
-
 from .models import (
     DeliveryObservation,
     DeliveryAction,
@@ -35,11 +33,19 @@ class DeliveryEnv:
     def __init__(self):
         self.memory = self._load_memory()
         self._state: Dict[str, Any] = {}
-        self.client = OpenAI(
-            api_key=os.environ.get("OPENAI_API_KEY", "dummy"),
-            base_url=os.environ.get("API_BASE_URL", "https://api.openai.com/v1"),
-        )
+        self._api_key = os.environ.get("OPENAI_API_KEY", "dummy")
+        self._base_url = os.environ.get("API_BASE_URL", "https://api.openai.com/v1")
         self.model_name = os.environ.get("MODEL_NAME", "gpt-4o-mini")
+        self.client = None  # Created lazily on first use
+
+    def _get_client(self):
+        if self.client is None:
+            from openai import OpenAI
+            self.client = OpenAI(
+                api_key=self._api_key,
+                base_url=self._base_url
+            )
+        return self.client
 
     # ------------------------------------------------------------------ #
     # Memory helpers
@@ -480,7 +486,7 @@ class DeliveryEnv:
         )
 
         try:
-            response = self.client.chat.completions.create(
+            response = self._get_client().chat.completions.create(
                 model=self.model_name,
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=200,

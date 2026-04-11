@@ -23,10 +23,7 @@ from graders.super_hard import grade as grade_super_hard
 # --------------------------------------------------------------------------- #
 # Client / config
 # --------------------------------------------------------------------------- #
-client = OpenAI(
-    api_key=os.environ.get("OPENAI_API_KEY", "dummy"),
-    base_url=os.environ.get("API_BASE_URL", "https://api.openai.com/v1"),
-)
+
 MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o-mini")
 HF_TOKEN = os.environ.get("HF_TOKEN", "")
 
@@ -46,6 +43,11 @@ GRADERS = {
 def get_llm_action(obs_dict: dict, task: str) -> dict:
     """Use LLM to decide action. Falls back to greedy dict if LLM fails or returns garbage."""
     try:
+        from openai import OpenAI
+        client = OpenAI(
+            api_key=os.environ.get("OPENAI_API_KEY", "dummy"),
+            base_url=os.environ.get("API_BASE_URL", "https://api.openai.com/v1"),
+        )
         prompt = (
             f"You are a delivery routing agent. Task difficulty: {task}. "
             f"You have {len(obs_dict['riders'])} riders, "
