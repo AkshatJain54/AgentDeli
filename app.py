@@ -276,7 +276,7 @@ def run_agent(n_orders: int, n_shops: int, n_riders: int):
 
 with gr.Blocks(
     title="AgentDeli — Delivery Routing AI",
-    theme=gr.themes.Base(),
+    theme=gr.themes.Default(),
     css="""
         .gradio-container { font-family: 'Segoe UI', sans-serif; }
         #title-md h1 { font-size: 2rem; font-weight: 800; margin-bottom: 0.2rem; }
@@ -352,4 +352,4 @@ with gr.Blocks(
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860)
+    demo.launch()
