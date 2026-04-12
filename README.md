@@ -1,6 +1,5 @@
 ---
 title: AgentDeli
-emoji: ??
 colorFrom: blue
 colorTo: green
 sdk: gradio
