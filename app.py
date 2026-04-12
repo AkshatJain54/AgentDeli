@@ -102,14 +102,14 @@ def make_initial_map(city, orders_gps, shops_gps, riders_gps):
         folium.Marker(
             location=[lat, lon],
             popup=f"Shop S{i+1}",
-            icon=folium.Icon(color="orange", icon="shopping-cart", prefix="fa")
+            icon=folium.Icon(color="orange", icon="square", prefix="fa")
         ).add_to(m)
         
     for i, (lat, lon) in enumerate(riders_gps):
         folium.Marker(
             location=[lat, lon],
             popup=f"Rider R{i+1}",
-            icon=folium.Icon(color="green", icon="motorcycle", prefix="fa")
+            icon=folium.Icon(color="green", icon="star", prefix="fa")
         ).add_to(m)
         
     return get_map_html(m)
@@ -181,7 +181,7 @@ def make_drill_map(city, drill_num, orders_gps, shops_gps, riders_gps,
     for i, (lat, lon) in enumerate(shops_gps):
         folium.Marker(
             location=[lat, lon],
-            icon=folium.Icon(color="orange", icon="home"),
+            icon=folium.Icon(color="orange", icon="square", prefix="fa"),
             popup=f"Shop S{i+1}"
         ).add_to(m)
         
@@ -190,7 +190,7 @@ def make_drill_map(city, drill_num, orders_gps, shops_gps, riders_gps,
         icon_color = "lightgray" if is_idle else "green"
         folium.Marker(
             location=[lat, lon],
-            icon=folium.Icon(color=icon_color, icon="user"),
+            icon=folium.Icon(color=icon_color, icon="star", prefix="fa"),
             popup=f"Rider R{i+1} {'(Idle)' if is_idle else '(Active)'}"
         ).add_to(m)
         
