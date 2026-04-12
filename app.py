@@ -1,8 +1,52 @@
-"""
-AgentDeli - Gradio Interactive UI.
-City-based delivery routing AI agent.
-Runs on port 7860.
-"""
+# ===========================================================================
+# CRITICAL FIX: Patch Jinja2 before importing Gradio.
+# Jinja2 3.1.4+ uses a dict as part of its template cache key, which is
+# unhashable and crashes Gradio 4.44.x. This patch restores 3.1.3 behavior.
+# ===========================================================================
+import weakref
+
+def _patch_jinja2():
+    try:
+        from jinja2.environment import Environment
+        _orig = Environment._load_template
+
+        def _safe_load_template(self, name, globals=None):
+            try:
+                return _orig(self, name, globals)
+            except TypeError:
+                if self.loader is None:
+                    raise TypeError("no loader for this environment specified")
+                cache_key = (weakref.ref(self), name)
+                if self.cache is not None:
+                    try:
+                        template = self.cache.get(cache_key)
+                        if template is not None and (
+                            not self.auto_reload or template.is_up_to_date
+                        ):
+                            if globals:
+                                template.globals.update(globals)
+                            return template
+                    except Exception:
+                        pass
+                try:
+                    merged = self.make_globals(globals or {})
+                except Exception:
+                    merged = globals or {}
+                template = self.loader.load(self, name, merged)
+                if self.cache is not None:
+                    try:
+                        self.cache[cache_key] = template
+                    except Exception:
+                        pass
+                return template
+
+        Environment._load_template = _safe_load_template
+    except Exception:
+        pass
+
+_patch_jinja2()
+# ===========================================================================
+
 import gradio as gr
 import matplotlib
 matplotlib.use("Agg")
@@ -24,21 +68,15 @@ from delivery_env.generator import (
 from delivery_env.models import DeliveryAction
 
 env = DeliveryEnv()
-_map_state: dict = {}
+_map_state = {}
 
 CITY_LIST = ["Indore", "Mumbai", "Delhi", "Bengaluru", "Chennai", "Hyderabad", "Kolkata"]
 
 
 def make_map_figure(
-    orders_xy, shops_xy, riders_xy,
-    city,
-    title="",
-    or_regions=None,
-    sr_regions=None,
-    connections=None,
-    delivered_ids=None,
-    undelivered_ids=None,
-    idle_rider_ids=None,
+    orders_xy, shops_xy, riders_xy, city, title="",
+    or_regions=None, sr_regions=None, connections=None,
+    delivered_ids=None, undelivered_ids=None, idle_rider_ids=None,
 ):
     bounds = get_city_km_bounds(city)
     W, H = bounds["width"], bounds["height"]
@@ -153,23 +191,18 @@ def generate_map(city, n_orders, n_shops, n_riders):
         riders_xy = generate_random_positions(n_riders, city)
 
         _map_state = {
-            "orders": orders_xy,
-            "shops": shops_xy,
-            "riders": riders_xy,
-            "city": city,
-            "n_orders": n_orders,
-            "n_shops": n_shops,
-            "n_riders": n_riders,
+            "orders": orders_xy, "shops": shops_xy, "riders": riders_xy,
+            "city": city, "n_orders": n_orders, "n_shops": n_shops, "n_riders": n_riders,
         }
 
         fig = make_map_figure(
             orders_xy, shops_xy, riders_xy, city,
             title=str(n_orders) + " Orders | " + str(n_shops) + " Shops | " + str(n_riders) + " Riders",
         )
-        return fig, "Map generated for " + city + " - " + str(n_orders) + " orders, " + str(n_shops) + " shops, " + str(n_riders) + " riders. Click Refresh for different positions, or Confirm to run the agent."
+        return fig, "Map generated for " + city + ". Click Refresh for new layout, or Confirm to run agent."
     except Exception as e:
         import traceback
-        return None, "Error generating map: " + str(e) + "\n" + traceback.format_exc()
+        return None, "Error: " + str(e) + "\n" + traceback.format_exc()
 
 
 def run_agent(city, n_orders, n_shops, n_riders):
@@ -190,15 +223,10 @@ def run_agent(city, n_orders, n_shops, n_riders):
         shops_xy = _map_state["shops"]
         riders_xy = _map_state["riders"]
 
-        seed = {
-            "orders": orders_xy,
-            "shops": shops_xy,
-            "riders": riders_xy,
-        }
-
         obs = env.reset(
             n_orders=n_orders, n_shops=n_shops, n_riders=n_riders,
-            city=city, seed_positions=seed,
+            city=city,
+            seed_positions={"orders": orders_xy, "shops": shops_xy, "riders": riders_xy},
         )
 
         order_id_to_xy = {"order_" + str(i): xy for i, xy in enumerate(orders_xy)}
@@ -216,7 +244,6 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         while not done and step < 25:
             step += 1
-
             assignments = env.compute_action_from_state()
             action = DeliveryAction(assignments=assignments)
             obs, reward, done, info = env.step(action)
@@ -229,16 +256,12 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 if not sid:
                     continue
                 color = COLORS[ci % len(COLORS)]
-
                 rider_obj = next((r for r in env._state["riders"] if r.id == rid), None)
                 r_xy = (rider_obj.position.x, rider_obj.position.y) if rider_obj else None
-
                 shop_obj = next((s for s in env._state["shops"] if s.id == sid), None)
                 s_xy = (shop_obj.position.x, shop_obj.position.y) if shop_obj else None
-
                 if r_xy and s_xy:
                     connections.append({"points": [r_xy, s_xy], "color": color})
-
                 for oid in oids:
                     o_xy = order_id_to_xy.get(oid)
                     if s_xy and o_xy:
@@ -246,29 +269,16 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
             idle_rids = [
                 r.id for r in env._state["riders"]
-                if r.id not in assignments
-                or not assignments.get(r.id, {}).get("shop_id")
+                if r.id not in assignments or not assignments.get(r.id, {}).get("shop_id")
             ]
-
-            current_riders_xy = [
-                (r.position.x, r.position.y) for r in env._state["riders"]
-            ]
-
-            or_circles = [
-                {"cx": r.center.x, "cy": r.center.y, "radius": r.radius}
-                for r in env._state["order_regions"]
-            ]
-            sr_circles = [
-                {"cx": r.center.x, "cy": r.center.y, "radius": r.radius}
-                for r in env._state["shop_regions"]
-            ]
+            current_riders_xy = [(r.position.x, r.position.y) for r in env._state["riders"]]
+            or_circles = [{"cx": r.center.x, "cy": r.center.y, "radius": r.radius} for r in env._state["order_regions"]]
+            sr_circles = [{"cx": r.center.x, "cy": r.center.y, "radius": r.radius} for r in env._state["shop_regions"]]
 
             fig = make_map_figure(
                 orders_xy, shops_xy, current_riders_xy, city,
                 title="Drill " + str(step) + " - " + str(reward.orders_delivered) + "/" + str(reward.orders_total) + " Delivered",
-                or_regions=or_circles,
-                sr_regions=sr_circles,
-                connections=connections,
+                or_regions=or_circles, sr_regions=sr_circles, connections=connections,
                 delivered_ids=list(obs.delivered_orders),
                 undelivered_ids=list(obs.undelivered_orders),
                 idle_rider_ids=idle_rids,
@@ -277,8 +287,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         if last_reward is None:
             import pandas as pd
-            empty = pd.DataFrame([["Error", "No steps executed"]], columns=["Metric", "Value"])
-            return empty, None, None, None, None, None, "No steps executed."
+            return pd.DataFrame([["Error", "No steps executed"]], columns=["Metric", "Value"]), None, None, None, None, None, "No steps executed."
 
         lr = last_reward
         s_info = env.state()
@@ -300,70 +309,37 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Episode Score",              str(round(lr.episode_score, 4)) + " / 1.0"],
             ["Step Reward (last)",         str(round(lr.value, 4))],
         ]
-        stats_df = pd.DataFrame(stats_rows, columns=["Metric", "Value"])
-
         maps = (drill_maps + [None] * 5)[:5]
-
         status = "Agent completed " + str(lr.drills_taken) + " drill(s). Score: " + str(round(lr.episode_score, 4)) + " | Accuracy: " + str(round(lr.accuracy, 1)) + "%"
-        return stats_df, maps[0], maps[1], maps[2], maps[3], maps[4], status
+        return pd.DataFrame(stats_rows, columns=["Metric", "Value"]), maps[0], maps[1], maps[2], maps[3], maps[4], status
 
     except Exception as e:
         import traceback
         import pandas as pd
-        err = traceback.format_exc()
-        empty = pd.DataFrame([["Error", str(e)]], columns=["Metric", "Value"])
-        return empty, None, None, None, None, None, "Agent error: " + str(e)
+        return pd.DataFrame([["Error", str(e)]], columns=["Metric", "Value"]), None, None, None, None, None, "Agent error: " + str(e)
 
 
-with gr.Blocks(title="AgentDeli - Adaptive Delivery Routing AI") as demo:
-    gr.Markdown(
-        "# AgentDeli - Adaptive Delivery Routing AI Agent\n"
-        "*AI agent assigns delivery riders to shops and order addresses across real Indian cities*"
-    )
+with gr.Blocks(title="AgentDeli") as demo:
+    gr.Markdown("# AgentDeli - Adaptive Delivery Routing AI Agent\n*AI agent assigns delivery riders across real Indian cities*")
 
     with gr.Row():
         with gr.Column(scale=1, min_width=300):
             gr.Markdown("### Select City")
-            city_radio = gr.Radio(
-                choices=CITY_LIST,
-                value="Indore",
-                label="City",
-            )
-
+            city_radio = gr.Radio(choices=CITY_LIST, value="Indore", label="City")
             gr.Markdown("### Input Parameters")
-            n_orders_input = gr.Number(
-                value=10, label="Number of Orders (min 1)", precision=0, minimum=1,
-            )
-            n_shops_input = gr.Number(
-                value=10, label="Number of Shops (min 1, max = orders)", precision=0, minimum=1,
-            )
-            n_riders_input = gr.Number(
-                value=10, label="Number of Riders (min 1)", precision=0, minimum=1,
-            )
-
+            n_orders_input = gr.Number(value=10, label="Number of Orders (min 1)", precision=0, minimum=1)
+            n_shops_input = gr.Number(value=10, label="Number of Shops (min 1, max = orders)", precision=0, minimum=1)
+            n_riders_input = gr.Number(value=10, label="Number of Riders (min 1)", precision=0, minimum=1)
             with gr.Row():
                 gen_btn = gr.Button("Generate / Refresh Map", variant="secondary", size="lg")
                 run_btn = gr.Button("Confirm and Run Agent", variant="primary", size="lg")
-
-            status_box = gr.Textbox(
-                label="Status",
-                interactive=False,
-                value="Select a city and enter inputs, then click Generate Map.",
-                lines=3,
-            )
-
+            status_box = gr.Textbox(label="Status", interactive=False, value="Select a city and enter inputs, then click Generate Map.", lines=3)
         with gr.Column(scale=2):
             map_plot = gr.Plot(label="City Map")
 
     gr.Markdown("---")
     gr.Markdown("## Episode Results")
-    stats_table = gr.Dataframe(
-        label="Stats",
-        headers=["Metric", "Value"],
-        interactive=False,
-        wrap=True,
-    )
-
+    stats_table = gr.Dataframe(label="Stats", headers=["Metric", "Value"], interactive=False, wrap=True)
     gr.Markdown("## Delivery Maps (one per drill)")
     with gr.Row():
         drill1 = gr.Plot(label="Drill 1")
@@ -373,23 +349,9 @@ with gr.Blocks(title="AgentDeli - Adaptive Delivery Routing AI") as demo:
         drill4 = gr.Plot(label="Drill 4")
     drill5 = gr.Plot(label="Drill 5+")
 
-    gen_btn.click(
-        fn=generate_map,
-        inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input],
-        outputs=[map_plot, status_box],
-    )
-
-    run_btn.click(
-        fn=run_agent,
-        inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input],
-        outputs=[stats_table, drill1, drill2, drill3, drill4, drill5, status_box],
-    )
-
-    demo.load(
-        fn=generate_map,
-        inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input],
-        outputs=[map_plot, status_box],
-    )
+    gen_btn.click(fn=generate_map, inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input], outputs=[map_plot, status_box])
+    run_btn.click(fn=run_agent, inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input], outputs=[stats_table, drill1, drill2, drill3, drill4, drill5, status_box])
+    demo.load(fn=generate_map, inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input], outputs=[map_plot, status_box])
 
 
 if __name__ == "__main__":
