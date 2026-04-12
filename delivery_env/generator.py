@@ -260,6 +260,8 @@ def decide_difficulty(n_riders, absolute_riders):
 
 def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
     try:
+        from collections import defaultdict
+        
         o2s_map = context.get("o2s_map", {})
         drill_num = context.get("drill_num", 1)
         
@@ -285,98 +287,107 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
                 
         add_reward(-0.1 * len(solo_orders))
         add_reward(-0.1 * len(solo_shops))
-        
-        tasks = []
-        for sr in sr_regions:
-            orders_served = set()
-            for s in sr["members"]:
-                orders_served.update([o for o, shp in o2s_map.items() if shp == s])
-                
-            regions_hit = set()
-            solos_hit = []
-            for o in orders_served:
-                if o in order_region_map:
-                    regions_hit.add(order_region_map[o])
-                else:
-                    solos_hit.append(o)
-                    
-            if regions_hit:
-                for r_id in regions_hit:
-                    tasks.append({
-                        "shops": sr["members"], 
-                        "orders": [o for o in orders_served if order_region_map.get(o) == r_id],
-                        "cx": sr["cx"], "cy": sr["cy"]
-                    })
-            if solos_hit:
-                for o in solos_hit:
-                    tasks.append({
-                        "shops": sr["members"], 
-                        "orders": [o],
-                        "cx": sr["cx"], "cy": sr["cy"]
-                    })
-                    
-        for s in solo_shops:
-            s_pos = shops_xy[s] if s < len(shops_xy) else (0,0)
-            orders_served = [o for o, shp in o2s_map.items() if shp == s]
-            regions_hit = set()
-            solos_hit = []
-            for o in orders_served:
-                if o in order_region_map:
-                    regions_hit.add(order_region_map[o])
-                else:
-                    solos_hit.append(o)
-                    
-            for r_id in regions_hit:
-                tasks.append({
-                    "shops": [s], 
-                    "orders": [o for o in orders_served if order_region_map.get(o) == r_id],
-                    "cx": s_pos[0], "cy": s_pos[1]
-                })
-                
-            for o in solos_hit:
-                tasks.append({
-                    "shops": [s], 
-                    "orders": [o],
-                    "cx": s_pos[0], "cy": s_pos[1]
-                })
 
-        tasks.sort(key=lambda t: (-len(t["orders"])))
-        
-        available_riders = list(range(len(riders_xy)))
-        rider_assignments = {}
-        
-        for edge in tasks:
-            if not available_riders:
-                break
-            dists = [(euclidean_km((edge["cx"], edge["cy"]), riders_xy[r]), r)
-                     for r in available_riders]
-            if dists:
-                dists.sort(key=lambda x: x[0])
-                chosen = dists[0][1]
-                available_riders.remove(chosen)
-                rider_assignments[int(chosen)] = {
-                    "shops": edge["shops"], "orders": edge["orders"], "dist": dists[0][0]
-                }
+        def my_dist(p1, p2):
+            d = euclidean_km(p1, p2)
+            return 0.0001 if d == 0.0 else d
+
+        shop_units = []
+        for sr in sr_regions:
+            members = sr["members"]
+            avg_x = sum(shops_xy[s][0] for s in members) / len(members)
+            avg_y = sum(shops_xy[s][1] for s in members) / len(members)
+            
+            orders_served = []
+            for s in members:
+                orders_served.extend([o for o, shp in o2s_map.items() if shp == s])
                 
-        delivered = []
-        for r, info in rider_assignments.items():
-            delivered.extend(info["orders"])
-            add_reward(1.0 * len(info["orders"]))
-            if len(info["orders"]) >= 3:
+            shop_units.append({
+                "pos": (avg_x, avg_y),
+                "shops": members,
+                "orders": list(set(orders_served))
+            })
+            
+        for s in solo_shops:
+            if s < len(shops_xy):
+                s_pos = shops_xy[s]
+            else:
+                s_pos = (0, 0)
+                
+            orders_served = [o for o, shp in o2s_map.items() if shp == s]
+            shop_units.append({
+                "pos": s_pos,
+                "shops": [s],
+                "orders": orders_served
+            })
+
+        unassigned_shops = list(range(len(shop_units)))
+        unassigned_riders = list(range(len(riders_xy)))
+        rider_asgn = {}
+
+        while unassigned_shops and unassigned_riders:
+            preferences = {}
+            for su_idx in unassigned_shops:
+                su = shop_units[su_idx]
+                dists = {r: my_dist(su["pos"], riders_xy[r]) for r in unassigned_riders}
+                preferences[su_idx] = sorted(dists.keys(), key=dists.get)
+                
+            claimed = defaultdict(list)
+            for su_idx in unassigned_shops:
+                claimed[preferences[su_idx][0]].append(su_idx)
+                
+            assigned_shops_this_round = set()
+            assigned_riders_this_round = set()
+            
+            for rider, shops_wanting in claimed.items():
+                if len(shops_wanting) == 1:
+                    winner = shops_wanting[0]
+                else:
+                    min_dist = min(my_dist(shop_units[s]["pos"], riders_xy[rider]) for s in shops_wanting)
+                    tied_shops = [s for s in shops_wanting if abs(my_dist(shop_units[s]["pos"], riders_xy[rider]) - min_dist) < 1e-6]
+                    
+                    if len(tied_shops) == 1:
+                        winner = tied_shops[0]
+                    else:
+                        def get_second_dist(s):
+                            if len(preferences[s]) > 1:
+                                second_rider = preferences[s][1]
+                                return my_dist(shop_units[s]["pos"], riders_xy[second_rider])
+                            return float('inf')
+                        winner = max(tied_shops, key=get_second_dist)
+                        
+                rider_asgn[int(rider)] = {
+                    "shops": shop_units[winner]["shops"],
+                    "orders": shop_units[winner]["orders"]
+                }
+                assigned_shops_this_round.add(winner)
+                assigned_riders_this_round.add(rider)
+                
+            unassigned_shops = [s for s in unassigned_shops if s not in assigned_shops_this_round]
+            unassigned_riders = [r for r in unassigned_riders if r not in assigned_riders_this_round]
+
+        assigned_riders_set = set(rider_asgn.keys())
+        idle_riders = [r for r in range(len(riders_xy)) if r not in assigned_riders_set]
+        
+        delivered_local = []
+        for r, data in rider_asgn.items():
+            delivered_local.extend(data["orders"])
+            add_reward(1.0 * len(data["orders"]))
+            if len(data["orders"]) >= 3:
                 add_reward(0.2)
                 
-        undelivered = [i for i in range(len(orders_xy)) if i not in delivered]
-        add_reward(-0.5 * len(undelivered))
+        delivered_local = list(set(delivered_local))
+        undelivered_local = [o for o in range(len(orders_xy)) if o not in delivered_local]
         
-        idle_riders = available_riders
+        add_reward(-0.5 * len(undelivered_local))
         add_reward(-0.2 * len(idle_riders))
         
-        if drill_num == 1 and not undelivered:
+        if drill_num == 1 and not undelivered_local:
             add_reward(0.5)
         if not idle_riders:
             add_reward(0.1)
             
-        succ_reg = sum(1 for r in or_regions if set(r["members"]).issubset(set(delivered)))
+        succ_reg = sum(1 for r in or_regions if set(r["members"]).issubset(set(delivered_local)))
         
         if "successful_region_deliveries" not in AGENT_MEMORY:
             AGENT_MEMORY["successful_region_deliveries"] = 0
@@ -388,7 +399,7 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         if AGENT_MEMORY["total_regions_formed"] > 0:
             AGENT_MEMORY["region_success_rate"] = AGENT_MEMORY["successful_region_deliveries"] / AGENT_MEMORY["total_regions_formed"]
         
-        return delivered, undelivered, rider_assignments, idle_riders, or_regions, sr_regions
+        return delivered_local, undelivered_local, rider_asgn, idle_riders, or_regions, sr_regions
     except Exception as e:
         return [], list(range(len(orders_xy))), {}, list(range(len(riders_xy))), [], []
 
