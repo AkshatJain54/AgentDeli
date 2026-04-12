@@ -127,25 +127,29 @@ def resolve_shop_regions(candidates_shops, shop_positions, o2s_map, order_region
         orders_served = set()
         for s in shops_in_cand:
             orders_served.update([o for o, shp in o2s_map.items() if shp == s])
-        
+            
         region_ids = set()
+        solos = 0
         for o in orders_served:
             if o in order_region_map:
                 region_ids.add(order_region_map[o])
             else:
-                region_ids.add(f"solo_{o}")
+                solos += 1
                 
-        all_solo = all(o not in order_region_map for o in orders_served)
-        if len(region_ids) == 1 or all_solo:
+        is_valid = False
+        if len(region_ids) == 1 and solos == 0:
+            is_valid = True
+        elif len(region_ids) == 0:
+            is_valid = True
+            
+        if is_valid:
+            c["orders_served_count"] = len(orders_served)
+            m = c["members"]
+            c["internal_dist"] = sum(euclidean_km(shop_positions[m[x]], shop_positions[m[y]]) 
+                                     for x in range(len(m)) for y in range(x+1, len(m)))
             valid_candidates.append(c)
 
-    for c in valid_candidates:
-        orders_served = set()
-        for s in c["members"]:
-            orders_served.update([o for o, shp in o2s_map.items() if shp == s])
-        c["orders_served_count"] = len(orders_served)
-
-    valid_candidates.sort(key=lambda c: (-len(c["members"]), -c["orders_served_count"]))
+    valid_candidates.sort(key=lambda c: (-len(c["members"]), -c["orders_served_count"], c["internal_dist"]))
 
     kept_regions = []
     assigned_shops = set()

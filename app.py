@@ -136,6 +136,127 @@ def make_initial_map(city, orders_gps, shops_gps, riders_gps):
         
     return get_map_html(m)
 
+def make_absolute_map(city, abs_riders, n_orders, n_shops, orders_km, shops_km, o2s_map, or_regions, sr_regions, solo_orders, solo_shops, radius_km, center_lat, center_lon):
+    try:
+        cfg = CITY_DATA[city]
+        m = folium.Map(location=cfg["center"], zoom_start=12, tiles="OpenStreetMap")
+        radius_meters = 1000  # Always 1.0 km
+
+        for i, (x, y) in enumerate(orders_km):
+            lat, lon = km_to_latlon(x, y, center_lat, center_lon)
+            folium.CircleMarker(
+                location=[lat, lon], radius=8, color="blue", fill=True, fill_opacity=0.7, tooltip=f"O{i+1}"
+            ).add_to(m)
+
+        for i, (x, y) in enumerate(shops_km):
+            lat, lon = km_to_latlon(x, y, center_lat, center_lon)
+            folium.Marker(
+                location=[lat, lon],
+                icon=folium.DivIcon(
+                    html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                    icon_anchor=(10, 10)
+                ),
+                tooltip=f"S{i+1}"
+            ).add_to(m)
+
+        order_region_map = {}
+        for idx, r in enumerate(or_regions):
+            members = r.get("members", [])
+            for o in members:
+                order_region_map[o] = idx
+            if len(members) >= 2:
+                lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
+                folium.Circle(
+                    location=[lat, lon], radius=radius_meters, color="#00d4ff",
+                    fill=True, fill_opacity=0.08, dash_array="10", weight=2,
+                    tooltip=f"Order Region: {len(members)} orders"
+                ).add_to(m)
+
+        for r in sr_regions:
+            members = r.get("members", [])
+            if len(members) >= 2:
+                lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
+                folium.Circle(
+                    location=[lat, lon], radius=radius_meters, color="#ff9f43",
+                    fill=True, fill_opacity=0.08, dash_array="10", weight=2,
+                    tooltip=f"Shop Region: {len(members)} shops"
+                ).add_to(m)
+                
+                orders_served = set()
+                for s in members:
+                    orders_served.update([o for o, shp in o2s_map.items() if shp == s])
+                    
+                regions_hit = set()
+                solos_hit = []
+                for o in orders_served:
+                    if o in order_region_map:
+                        regions_hit.add(order_region_map[o])
+                    else:
+                        solos_hit.append(o)
+                
+                sr_lat, sr_lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
+                for r_id in regions_hit:
+                    or_lat, or_lon = km_to_latlon(or_regions[r_id]["cx"], or_regions[r_id]["cy"], center_lat, center_lon)
+                    folium.PolyLine([[sr_lat, sr_lon], [or_lat, or_lon]], color="#00ff88", weight=3, tooltip="1 Rider: Region\u2192Region").add_to(m)
+                
+                for o in solos_hit:
+                    o_lat, o_lon = km_to_latlon(orders_km[o][0], orders_km[o][1], center_lat, center_lon)
+                    folium.PolyLine([[sr_lat, sr_lon], [o_lat, o_lon]], color="#ffdd00", weight=2, tooltip="1 Rider: Region\u2192Solo Order").add_to(m)
+                    
+        for s in solo_shops:
+            s_lat, s_lon = km_to_latlon(shops_km[s][0], shops_km[s][1], center_lat, center_lon)
+            orders_served = [o for o, shp in o2s_map.items() if shp == s]
+            regions_hit = set()
+            solos_hit = []
+            for o in orders_served:
+                if o in order_region_map:
+                    regions_hit.add(order_region_map[o])
+                else:
+                    solos_hit.append(o)
+            
+            for r_id in regions_hit:
+                or_lat, or_lon = km_to_latlon(or_regions[r_id]["cx"], or_regions[r_id]["cy"], center_lat, center_lon)
+                folium.PolyLine([[s_lat, s_lon], [or_lat, or_lon]], color="#ff8800", weight=2, tooltip="1 Rider: Solo Shop\u2192Region").add_to(m)
+                
+            for o in solos_hit:
+                o_lat, o_lon = km_to_latlon(orders_km[o][0], orders_km[o][1], center_lat, center_lon)
+                folium.PolyLine([[s_lat, s_lon], [o_lat, o_lon]], color="#ff2244", weight=1.5, tooltip="1 Rider: Solo\u2192Solo").add_to(m)
+
+        title_html = f'''
+        <div style="position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+             width: auto; height: auto; border: 2px solid darkgray; z-index: 9999; 
+             background-color: white; opacity: 0.9; padding: 5px 15px; border-radius: 8px; font-weight: bold; text-align: center;">
+             Absolute Riders Map | Minimum Riders Needed: {abs_riders}<br>
+             Orders: {n_orders} | Shops: {n_shops} | Radius: 1.0 km
+        </div>
+        '''
+        m.get_root().html.add_child(folium.Element(title_html))
+
+        legend_html = '''
+        <div style="position: fixed; 
+             bottom: 50px; left: 50px; width: 220px; height: auto; 
+             border:2px solid grey; z-index:9999; font-size:14px;
+             background-color:white; opacity: 0.9; padding: 10px;">
+             <b>Absolute Riders Legend</b><br>
+             <i style="color:blue; font-size:16px;">&#9679;</i> Order<br>
+             <i style="color:orange; font-size:16px;">&#9672;</i> Shop<br>
+             <i style="border: 2px dashed cyan; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Order Region<br>
+             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Region<br>
+             &nbsp;<i style="border-top: 3px solid #00ff88; width:15px; display:inline-block"></i> Reg &rarr; Reg<br>
+             &nbsp;<i style="border-top: 2px solid #ffdd00; width:15px; display:inline-block"></i> Reg &rarr; Solo Order<br>
+             &nbsp;<i style="border-top: 2px solid #ff8800; width:15px; display:inline-block"></i> Solo Shop &rarr; Reg<br>
+             &nbsp;<i style="border-top: 1.5px solid #ff2244; width:15px; display:inline-block"></i> Solo &rarr; Solo
+        </div>
+        '''
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+        return get_map_html(m)
+    except Exception as e:
+        return ('<div style="background:#0d1117;min-height:400px;display:flex;'
+                'align-items:center;justify-content:center;color:#ff4757;'
+                'font-size:14px;border-radius:8px;padding:20px;">'
+                f'Absolute map error: {str(e)}</div>')
+
 def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                    delivered_local, undelivered_local, rider_asgn,
                    idle_rids, or_regions, sr_regions, radius_km,
@@ -336,6 +457,15 @@ def run_agent(city, n_orders, n_shops, n_riders):
         gen.SHARED_O2S_MAP = o2s_map
         abs_res = compute_absolute_riders(orders_km, shops_km, radius=1.0)
         abs_riders = abs_res[0] if isinstance(abs_res, tuple) else abs_res
+        or_regs_abs = abs_res[1] if isinstance(abs_res, tuple) else []
+        sr_regs_abs = abs_res[2] if isinstance(abs_res, tuple) else []
+        solo_orders_abs = abs_res[3] if isinstance(abs_res, tuple) else []
+        solo_shops_abs = abs_res[4] if isinstance(abs_res, tuple) else []
+
+        abs_map_html = make_absolute_map(
+            city, abs_riders, n_orders, n_shops, orders_km, shops_km, o2s_map, 
+            or_regs_abs, sr_regs_abs, solo_orders_abs, solo_shops_abs, 1.0, center_lat, center_lon
+        )
 
         # Phase 2: difficulty + radius
         difficulty, radius = decide_difficulty(n_riders, abs_riders)
@@ -411,7 +541,6 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 current_riders_km = new_riders_km
 
             if drill_num > 1:
-                # drill efficiency reward handled in score explicitly or via add_reward inside
                 pass
                 
             if not current_orders_km: done = True
@@ -498,6 +627,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         return (
             pd.DataFrame(stats_rows, columns=["Metric", "Value"]),
+            abs_map_html,
             html_out[0], html_out[1], html_out[2], html_out[3], html_out[4],
             status,
         )
@@ -508,6 +638,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
         err_df = pd.DataFrame([["Error", str(e)], ["Trace", tb[:300]]], columns=["Metric", "Value"])
         return (
             err_df,
+            empty_drill_html("Absolute map error: " + str(e)),
             empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(),
             f"Error: {str(e)}"
         )
@@ -532,6 +663,9 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
     gr.Markdown("---")
     stats_table = gr.Dataframe(label="Results & Environmental Impact")
     
+    gr.Markdown("## Absolute Riders Map (Minimum Riders Calculation)")
+    abs_map_display = gr.HTML(label="Absolute Riders Map")
+    
     with gr.Row():
         d1 = gr.HTML(label="Drill 1")
         d2 = gr.HTML(label="Drill 2")
@@ -542,7 +676,7 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
 
     gen_btn.click(generate_map, [city_radio, n_orders_input, n_shops_input, n_riders_input], [map_html, status_box])
     run_btn.click(run_agent, [city_radio, n_orders_input, n_shops_input, n_riders_input], 
-                  [stats_table, d1, d2, d3, d4, d5, status_box])
+                  [stats_table, abs_map_display, d1, d2, d3, d4, d5, status_box])
     
     demo.load(generate_map, [city_radio, n_orders_input, n_shops_input, n_riders_input], [map_html, status_box])
 
