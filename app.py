@@ -22,6 +22,7 @@ from delivery_env.generator import (
     REWARD_LOG,
     AGENT_MEMORY
 )
+import delivery_env.generator as gen
 
 # ---- Constants & Config ----
 CITY_DATA = {
@@ -332,7 +333,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
         riders_km = [latlon_to_km(lat, lon, center_lat, center_lon) for lat, lon in riders_gps]
 
         # Phase 1: absolute riders
-        abs_res = compute_absolute_riders(orders_km, shops_km, o2s_map, radius=1.0)
+        gen.SHARED_O2S_MAP = o2s_map
+        abs_res = compute_absolute_riders(orders_km, shops_km, radius=1.0)
         abs_riders = abs_res[0] if isinstance(abs_res, tuple) else abs_res
 
         # Phase 2: difficulty + radius
@@ -358,8 +360,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
             
             local_o2s_map = {local_idx: o2s_map[global_idx] for local_idx, global_idx in enumerate(current_orders_indices)}
             
-            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs_drill, sr_regs_drill, _ = \
-                run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, local_o2s_map, drill_num)
+            context = {"o2s_map": local_o2s_map, "drill_num": drill_num}
+            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs_drill, sr_regs_drill = \
+                run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, context)
                 
             or_regs = or_regs_drill
             sr_regs = sr_regs_drill
@@ -486,6 +489,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Learning Event", learning_event],
             ["Region Success Rate", str(round(
                 AGENT_MEMORY.get("region_success_rate", 0)*100, 1)) + "%"],
+            ["Absolute Rider Breakdown", gen.LAST_BREAKDOWN_STRING],
         ]
 
         html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
