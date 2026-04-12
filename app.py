@@ -1,160 +1,329 @@
 import os
 import sys
+import math
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+from matplotlib.patches import FancyArrowPatch
+import matplotlib.patheffects as pe
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 _env_ok = False
 _import_err_msg = ""
-env = None
-generate_random_positions = None
-get_city_km_bounds = None
-DeliveryAction = None
 
 try:
-    from delivery_env.env import DeliveryEnv
     from delivery_env.generator import (
-        generate_random_positions,
-        get_city_km_bounds,
-        assign_riders_to_shops,
-        euclidean_km,
+        get_city_km_bounds, generate_random_positions, euclidean_km,
+        build_circular_regions, compute_absolute_riders, decide_difficulty,
+        run_delivery_drill
     )
-    from delivery_env.models import DeliveryAction
-    env = DeliveryEnv()
     _env_ok = True
 except Exception as _e:
     import traceback
     _import_err_msg = traceback.format_exc()
+    # Fallback implementations
+    import random
+
+    def get_city_km_bounds(city):
+        defaults = {"Indore":(27.7,24.7),"Mumbai":(49.7,49.7),"Delhi":(55.5,55.5),
+                    "Bengaluru":(33.3,33.3),"Chennai":(22.2,33.3),"Hyderabad":(27.7,27.7),"Kolkata":(27.7,27.7)}
+        w, h = defaults.get(city, (30.0, 30.0))
+        return {"width": w, "height": h}
+
+    def generate_random_positions(n, city):
+        b = get_city_km_bounds(city)
+        W, H = b["width"], b["height"]
+        return [(round(random.uniform(0.5, W-0.5), 3), round(random.uniform(0.5, H-0.5), 3)) for _ in range(n)]
+
+    def euclidean_km(p1, p2):
+        return math.sqrt((p1[0]-p2[0])**2 + (p1[1]-p2[1])**2)
+
+    def build_circular_regions(positions, radius):
+        return [{"id": f"r{i}", "cx": p[0], "cy": p[1], "radius": radius,
+                 "members": [i], "internal_dist": 0.0} for i, p in enumerate(positions)]
+
+    def compute_absolute_riders(order_positions, shop_positions, radius=1.0):
+        n = min(len(order_positions), len(shop_positions))
+        order_regions = build_circular_regions(order_positions, radius)
+        shop_regions = build_circular_regions(shop_positions, radius)
+        matched = list(zip(shop_regions[:n], order_regions[:n]))
+        isolated = shop_regions[n:]
+        return n, order_regions, shop_regions, matched, isolated
+
+    def decide_difficulty(n_riders, absolute_riders):
+        if absolute_riders == 0: return "easy", 1.0
+        r = n_riders / absolute_riders
+        if r >= 1.0: return "easy", 1.0
+        elif r >= 0.45: return "medium", 1.5
+        elif r >= 0.20: return "hard", 2.0
+        else: return "super_hard", 2.5
+
+    def run_delivery_drill(order_positions, shop_positions, rider_positions, radius, order_to_shop_map):
+        delivered = list(range(min(len(rider_positions), len(order_positions))))
+        undelivered = list(range(len(delivered), len(order_positions)))
+        assignments = {i: {"shops": [i % max(1,len(shop_positions))], "orders": [i], "dist": 1.0}
+                      for i in range(len(delivered))}
+        idle = list(range(len(delivered), len(rider_positions)))
+        or_regs = build_circular_regions(order_positions, radius)
+        sr_regs = build_circular_regions(shop_positions, radius)
+        return delivered, undelivered, assignments, idle, or_regs, sr_regs
 
 import gradio as gr
 
 CITY_LIST = ["Indore", "Mumbai", "Delhi", "Bengaluru", "Chennai", "Hyderabad", "Kolkata"]
+
+DIFFICULTY_COLORS = {
+    "easy": "#00ff88",
+    "medium": "#ffdd00",
+    "hard": "#ff8800",
+    "super_hard": "#ff2244"
+}
+
+DIFFICULTY_LABELS = {
+    "easy": "EASY (radius 1km)",
+    "medium": "MEDIUM (radius 1.5km)",
+    "hard": "HARD (radius 2km)",
+    "super_hard": "SUPER HARD (radius 2.5km)"
+}
+
 _map_state = {}
 
-# Fallback city bounds if generator fails
-_FALLBACK_BOUNDS = {"Indore": (27.7, 24.7), "Mumbai": (27.3, 49.7), "Delhi": (55.5, 55.5),
-                    "Bengaluru": (33.3, 33.3), "Chennai": (22.2, 38.5), "Hyderabad": (27.7, 27.7),
-                    "Kolkata": (27.7, 27.7)}
+# Fuel/energy constants
+FUEL_PER_KM = 0.08   # liters per km (average bike)
+CO2_PER_LITER = 2.3  # kg CO2 per liter
+COST_PER_KM = 4.5    # INR per km
+AVG_RIDER_DAILY_KM = 80  # baseline km if no optimization
 
 
 def _get_bounds(city):
     try:
         b = get_city_km_bounds(city)
         return b["width"], b["height"]
-    except Exception:
-        w, h = _FALLBACK_BOUNDS.get(city, (30.0, 30.0))
-        return w, h
+    except:
+        return 30.0, 30.0
 
 
-def _random_positions_fallback(n, W, H):
-    import random
-    return [(random.uniform(0.5, W - 0.5), random.uniform(0.5, H - 0.5)) for _ in range(n)]
-
-
-def make_map_figure(orders_xy, shops_xy, riders_xy, city, title="",
-                    or_regions=None, sr_regions=None, connections=None,
-                    delivered_ids=None, undelivered_ids=None, idle_rider_ids=None):
+def make_initial_map(orders_xy, shops_xy, riders_xy, city, n_orders, n_shops, n_riders):
     try:
         W, H = _get_bounds(city)
-        fig, ax = plt.subplots(figsize=(12, 9))
-        ax.set_facecolor("#1a1a2e")
-        fig.patch.set_facecolor("#0f0f23")
-        ax.set_xlim(-0.5, W + 0.5)
-        ax.set_ylim(-0.5, H + 0.5)
-        ax.set_xlabel("km (East-West)", color="white", fontsize=9)
-        ax.set_ylabel("km (North-South)", color="white", fontsize=9)
-        ax.tick_params(colors="white")
+        fig, ax = plt.subplots(figsize=(14, 10))
+        ax.set_facecolor("#0d1117")
+        fig.patch.set_facecolor("#0d1117")
+        ax.set_xlim(-1, W + 1)
+        ax.set_ylim(-1, H + 1)
+        ax.set_xlabel("km (East → West)", color="#8b949e", fontsize=10)
+        ax.set_ylabel("km (South → North)", color="#8b949e", fontsize=10)
+        ax.tick_params(colors="#8b949e")
         for sp in ax.spines.values():
-            sp.set_edgecolor("#444")
-        ax.grid(True, alpha=0.15, color="white")
-        ax.set_title(city + " - " + title, color="white", fontsize=14, pad=12)
+            sp.set_edgecolor("#30363d")
+        ax.grid(True, alpha=0.1, color="#8b949e", linestyle="--")
+        ax.set_title(f"{city} — {n_orders} Orders | {n_shops} Shops | {n_riders} Riders",
+                    color="white", fontsize=15, fontweight="bold", pad=15)
+
+        # City border
         rect = plt.Rectangle((0, 0), W, H, fill=False, edgecolor="#ff6b6b",
-                              linewidth=2, linestyle="--", zorder=2)
+                             linewidth=2.5, linestyle="--", zorder=2)
         ax.add_patch(rect)
 
-        if or_regions:
-            for r in or_regions:
-                try:
-                    c = plt.Circle((r["cx"], r["cy"]), r["radius"], fill=True,
-                                   facecolor="#00d4ff", alpha=0.07, edgecolor="#00d4ff",
-                                   linewidth=1.5, linestyle="--", zorder=3)
-                    ax.add_patch(c)
-                except Exception:
-                    pass
-
-        if sr_regions:
-            for r in sr_regions:
-                try:
-                    c = plt.Circle((r["cx"], r["cy"]), r["radius"], fill=True,
-                                   facecolor="#ff9f43", alpha=0.07, edgecolor="#ff9f43",
-                                   linewidth=1.5, linestyle="--", zorder=3)
-                    ax.add_patch(c)
-                except Exception:
-                    pass
-
-        if connections:
-            for conn in connections:
-                try:
-                    pts = conn.get("points", [])
-                    color = conn.get("color", "#ffd700")
-                    if len(pts) >= 2:
-                        xs = [p[0] for p in pts]
-                        ys = [p[1] for p in pts]
-                        ax.plot(xs, ys, color=color, linewidth=1.8, alpha=0.85,
-                                zorder=4, solid_capstyle="round")
-                except Exception:
-                    pass
-
-        undelivered_set = set(undelivered_ids or [])
-        idle_set = set(idle_rider_ids or [])
-
+        # Orders - cyan circles
         for i, (x, y) in enumerate(orders_xy):
-            try:
-                oid = "order_" + str(i)
-                color = "#ff4757" if oid in undelivered_set else "#00d4ff"
-                ax.scatter(x, y, c=color, s=180, zorder=6, edgecolors="white", linewidths=1.5, marker="o")
-                ax.annotate("O" + str(i + 1), (x, y), xytext=(4, 4),
-                            textcoords="offset points", color=color, fontsize=7, fontweight="bold")
-            except Exception:
-                pass
+            ax.scatter(x, y, c="#00d4ff", s=200, zorder=6, edgecolors="white",
+                      linewidths=1.5, marker="o", alpha=0.9)
+            ax.annotate(f"O{i+1}", (x, y), xytext=(5, 5), textcoords="offset points",
+                       color="#00d4ff", fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
 
+        # Shops - orange squares
         for i, (x, y) in enumerate(shops_xy):
-            try:
-                ax.scatter(x, y, c="#ff9f43", s=220, zorder=6, edgecolors="white", linewidths=1.5, marker="s")
-                ax.annotate("S" + str(i + 1), (x, y), xytext=(4, 4),
-                            textcoords="offset points", color="#ff9f43", fontsize=7, fontweight="bold")
-            except Exception:
-                pass
+            ax.scatter(x, y, c="#ff9f43", s=250, zorder=6, edgecolors="white",
+                      linewidths=1.5, marker="s", alpha=0.9)
+            ax.annotate(f"S{i+1}", (x, y), xytext=(5, 5), textcoords="offset points",
+                       color="#ff9f43", fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
 
+        # Riders - green stars
         for i, (x, y) in enumerate(riders_xy):
-            try:
-                rid = "rider_" + str(i)
-                color = "#aaaaaa" if rid in idle_set else "#55efc4"
-                ax.scatter(x, y, c=color, s=200, zorder=6, edgecolors="white", linewidths=1, marker="*")
-                ax.annotate("R" + str(i + 1), (x, y), xytext=(4, 4),
-                            textcoords="offset points", color=color, fontsize=7, fontweight="bold")
-            except Exception:
-                pass
+            ax.scatter(x, y, c="#55efc4", s=280, zorder=6, edgecolors="white",
+                      linewidths=1.2, marker="*", alpha=0.9)
+            ax.annotate(f"R{i+1}", (x, y), xytext=(5, 5), textcoords="offset points",
+                       color="#55efc4", fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
 
         legend_items = [
-            mpatches.Patch(color="#00d4ff", label="Order (delivered/pending)"),
-            mpatches.Patch(color="#ff4757", label="Order (undelivered)"),
-            mpatches.Patch(color="#ff9f43", label="Shop"),
-            mpatches.Patch(color="#55efc4", label="Rider (active)"),
-            mpatches.Patch(color="#aaaaaa", label="Rider (idle)"),
+            mpatches.Patch(color="#00d4ff", label=f"Order Address ({n_orders})"),
+            mpatches.Patch(color="#ff9f43", label=f"Shop ({n_shops})"),
+            mpatches.Patch(color="#55efc4", label=f"Rider ({n_riders})"),
         ]
         ax.legend(handles=legend_items, loc="upper right",
-                  facecolor="#1a1a2e", edgecolor="white", labelcolor="white", fontsize=8)
+                 facecolor="#161b22", edgecolor="#30363d",
+                 labelcolor="white", fontsize=9, framealpha=0.9)
         plt.tight_layout()
         return fig
     except Exception as e:
         fig, ax = plt.subplots(figsize=(8, 6))
-        ax.text(0.5, 0.5, "Map error: " + str(e), ha="center", va="center",
-                transform=ax.transAxes, color="red", fontsize=10, wrap=True)
+        ax.set_facecolor("#0d1117")
+        fig.patch.set_facecolor("#0d1117")
+        ax.text(0.5, 0.5, f"Map error: {e}", ha="center", va="center",
+               transform=ax.transAxes, color="red", fontsize=10)
         return fig
+
+
+def make_drill_map(orders_xy, shops_xy, riders_xy, city, drill_num,
+                   delivered_ids, undelivered_ids, rider_assignments,
+                   idle_rider_ids, or_regions, sr_regions, radius,
+                   difficulty, total_orders):
+    try:
+        W, H = _get_bounds(city)
+        fig, ax = plt.subplots(figsize=(14, 10))
+        ax.set_facecolor("#0d1117")
+        fig.patch.set_facecolor("#0d1117")
+        ax.set_xlim(-1, W + 1)
+        ax.set_ylim(-1, H + 1)
+        ax.set_xlabel("km (East → West)", color="#8b949e", fontsize=10)
+        ax.set_ylabel("km (South → North)", color="#8b949e", fontsize=10)
+        ax.tick_params(colors="#8b949e")
+        for sp in ax.spines.values():
+            sp.set_edgecolor("#30363d")
+        ax.grid(True, alpha=0.1, color="#8b949e", linestyle="--")
+
+        diff_color = DIFFICULTY_COLORS.get(difficulty, "#ffffff")
+        n_del = len(delivered_ids)
+        ax.set_title(
+            f"{city} — Drill {drill_num} | {DIFFICULTY_LABELS.get(difficulty, difficulty)} | "
+            f"{n_del}/{total_orders} Delivered",
+            color=diff_color, fontsize=13, fontweight="bold", pad=15
+        )
+
+        rect = plt.Rectangle((0, 0), W, H, fill=False, edgecolor="#ff6b6b",
+                             linewidth=2.5, linestyle="--", zorder=2)
+        ax.add_patch(rect)
+
+        # Draw ORDER REGIONS - cyan dashed circles
+        for r in (or_regions or []):
+            try:
+                c = plt.Circle((r["cx"], r["cy"]), r["radius"],
+                               fill=True, facecolor="#00d4ff", alpha=0.06,
+                               edgecolor="#00d4ff", linewidth=2, linestyle="--", zorder=3)
+                ax.add_patch(c)
+                ax.annotate(f"OR({len(r['members'])})", (r["cx"], r["cy"]),
+                           ha="center", va="center", color="#00d4ff",
+                           fontsize=6, alpha=0.7)
+            except:
+                pass
+
+        # Draw SHOP REGIONS - orange dashed circles
+        for r in (sr_regions or []):
+            try:
+                c = plt.Circle((r["cx"], r["cy"]), r["radius"],
+                               fill=True, facecolor="#ff9f43", alpha=0.06,
+                               edgecolor="#ff9f43", linewidth=2, linestyle=":", zorder=3)
+                ax.add_patch(c)
+            except:
+                pass
+
+        # Draw delivery connections: Rider -> Shop -> Order
+        RIDER_COLORS = [
+            "#ffd700", "#ff6b81", "#7bed9f", "#70a1ff", "#eccc68",
+            "#ff4757", "#2ed573", "#a29bfe", "#fd79a8", "#00cec9",
+            "#e17055", "#74b9ff", "#55efc4", "#fdcb6e", "#6c5ce7"
+        ]
+
+        for rider_idx, info in (rider_assignments or {}).items():
+            color = RIDER_COLORS[rider_idx % len(RIDER_COLORS)]
+            r_xy = riders_xy[rider_idx] if rider_idx < len(riders_xy) else None
+            if r_xy is None:
+                continue
+
+            for shop_idx in info.get("shops", []):
+                if shop_idx < len(shops_xy):
+                    s_xy = shops_xy[shop_idx]
+                    # Rider to Shop: thick solid line
+                    ax.annotate("", xy=s_xy, xytext=r_xy,
+                               arrowprops=dict(arrowstyle="-|>", color=color,
+                                             lw=2.5, mutation_scale=15))
+
+                    for order_idx in info.get("orders", []):
+                        if order_idx < len(orders_xy):
+                            o_xy = orders_xy[order_idx]
+                            # Shop to Order: dashed line
+                            ax.plot([s_xy[0], o_xy[0]], [s_xy[1], o_xy[1]],
+                                   color=color, linewidth=1.8, alpha=0.85,
+                                   linestyle="--", zorder=4)
+
+        # Plot Orders
+        for i, (x, y) in enumerate(orders_xy):
+            if i in (undelivered_ids or []):
+                color = "#ff4757"
+                marker = "X"
+                size = 220
+            else:
+                color = "#00d4ff"
+                marker = "o"
+                size = 180
+            ax.scatter(x, y, c=color, s=size, zorder=7,
+                      edgecolors="white", linewidths=1.5, marker=marker, alpha=0.95)
+            ax.annotate(f"O{i+1}", (x, y), xytext=(5, 5), textcoords="offset points",
+                       color=color, fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
+
+        # Plot Shops
+        for i, (x, y) in enumerate(shops_xy):
+            ax.scatter(x, y, c="#ff9f43", s=250, zorder=7,
+                      edgecolors="white", linewidths=1.5, marker="s", alpha=0.95)
+            ax.annotate(f"S{i+1}", (x, y), xytext=(5, 5), textcoords="offset points",
+                       color="#ff9f43", fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
+
+        # Plot Riders
+        for i, (x, y) in enumerate(riders_xy):
+            is_idle = i in (idle_rider_ids or [])
+            color = "#636e72" if is_idle else RIDER_COLORS[i % len(RIDER_COLORS)]
+            marker = "X" if is_idle else "*"
+            ax.scatter(x, y, c=color, s=300, zorder=7,
+                      edgecolors="white", linewidths=1.2, marker=marker, alpha=0.95)
+            label = f"R{i+1}(idle)" if is_idle else f"R{i+1}"
+            ax.annotate(label, (x, y), xytext=(5, 5), textcoords="offset points",
+                       color=color, fontsize=7, fontweight="bold",
+                       path_effects=[pe.withStroke(linewidth=2, foreground='black')])
+
+        legend_items = [
+            mpatches.Patch(color="#00d4ff", label="Order (delivered)"),
+            mpatches.Patch(color="#ff4757", label="Order (undelivered)"),
+            mpatches.Patch(color="#ff9f43", label="Shop"),
+            mpatches.Patch(color="#55efc4", label="Rider (active)"),
+            mpatches.Patch(color="#636e72", label="Rider (idle)"),
+            mpatches.Patch(color="#00d4ff", alpha=0.15, label=f"Order Region (r={radius}km)"),
+            mpatches.Patch(color="#ff9f43", alpha=0.15, label=f"Shop Region (r={radius}km)"),
+        ]
+        ax.legend(handles=legend_items, loc="upper right",
+                 facecolor="#161b22", edgecolor="#30363d",
+                 labelcolor="white", fontsize=8, framealpha=0.9)
+        plt.tight_layout()
+        return fig
+    except Exception as e:
+        fig, ax = plt.subplots(figsize=(8, 6))
+        ax.set_facecolor("#0d1117")
+        fig.patch.set_facecolor("#0d1117")
+        ax.text(0.5, 0.5, f"Map error: {e}", ha="center", va="center",
+               transform=ax.transAxes, color="red")
+        return fig
+
+
+def compute_savings(total_distance_saved_km, riders_saved, n_riders_used, n_orders):
+    fuel_saved = total_distance_saved_km * 0.08
+    co2_saved = fuel_saved * 2.3
+    cost_saved = total_distance_saved_km * 4.5
+    energy_saved = fuel_saved * 34.2  # MJ per liter petrol
+    return {
+        "fuel_saved_L": round(fuel_saved, 2),
+        "co2_saved_kg": round(co2_saved, 2),
+        "cost_saved_INR": round(cost_saved, 2),
+        "energy_saved_MJ": round(energy_saved, 2),
+        "riders_saved": riders_saved,
+        "orders_per_rider": round(n_orders / max(1, n_riders_used), 2)
+    }
 
 
 def generate_map(city, n_orders, n_shops, n_riders):
@@ -164,208 +333,216 @@ def generate_map(city, n_orders, n_shops, n_riders):
         n_shops = max(1, min(int(float(str(n_shops))), n_orders))
         n_riders = max(1, int(float(str(n_riders))))
 
-        W, H = _get_bounds(city)
-
-        if _env_ok and generate_random_positions is not None:
-            orders_xy = generate_random_positions(n_orders, city)
-            shops_xy = generate_random_positions(n_shops, city)
-            riders_xy = generate_random_positions(n_riders, city)
-        else:
-            orders_xy = _random_positions_fallback(n_orders, W, H)
-            shops_xy = _random_positions_fallback(n_shops, W, H)
-            riders_xy = _random_positions_fallback(n_riders, W, H)
+        orders_xy = generate_random_positions(n_orders, city)
+        shops_xy = generate_random_positions(n_shops, city)
+        riders_xy = generate_random_positions(n_riders, city)
 
         _map_state = {
             "orders": orders_xy, "shops": shops_xy, "riders": riders_xy,
             "city": city, "n_orders": n_orders, "n_shops": n_shops, "n_riders": n_riders,
         }
 
-        fig = make_map_figure(
-            orders_xy, shops_xy, riders_xy, city,
-            title=str(n_orders) + " Orders | " + str(n_shops) + " Shops | " + str(n_riders) + " Riders",
-        )
-
-        if not _env_ok:
-            msg = "MAP SHOWN (demo mode). Agent import error:\n" + _import_err_msg[:300]
-        else:
-            msg = "Map ready for " + city + ". Click Refresh for new layout, or Confirm to run agent."
+        fig = make_initial_map(orders_xy, shops_xy, riders_xy, city, n_orders, n_shops, n_riders)
+        msg = (f"Map generated for {city}: {n_orders} orders, {n_shops} shops, {n_riders} riders.\n"
+               f"Click 'Refresh' for new layout or 'Confirm and Run Agent' to start delivery.")
         return fig, msg
     except Exception as e:
         import traceback
-        return None, "Map error: " + str(e) + "\n" + traceback.format_exc()
+        return None, f"Map error: {e}\n{traceback.format_exc()[:500]}"
 
 
 def run_agent(city, n_orders, n_shops, n_riders):
-    global _map_state
     import pandas as pd
-
-    if not _env_ok or env is None:
-        fig, msg = generate_map(city, n_orders, n_shops, n_riders)
-        err_df = pd.DataFrame(
-            [["Status", "Agent not available"],
-             ["Reason", _import_err_msg[:500] if _import_err_msg else "Unknown import error"]],
-            columns=["Metric", "Value"]
-        )
-        return err_df, fig, None, None, None, None, "Agent unavailable: " + _import_err_msg[:200]
+    global _map_state
 
     try:
         n_orders = max(1, int(float(str(n_orders))))
         n_shops = max(1, min(int(float(str(n_shops))), n_orders))
         n_riders = max(1, int(float(str(n_riders))))
 
-        if (not _map_state or _map_state.get("city") != city
-                or _map_state.get("n_orders") != n_orders
-                or _map_state.get("n_shops") != n_shops
-                or _map_state.get("n_riders") != n_riders):
+        if (not _map_state or _map_state.get("city") != city or
+                _map_state.get("n_orders") != n_orders):
             generate_map(city, n_orders, n_shops, n_riders)
 
         orders_xy = _map_state["orders"]
         shops_xy = _map_state["shops"]
         riders_xy = _map_state["riders"]
 
-        obs = env.reset(
-            n_orders=n_orders, n_shops=n_shops, n_riders=n_riders, city=city,
-            seed_positions={"orders": orders_xy, "shops": shops_xy, "riders": riders_xy},
-        )
+        # STEP 1: Compute absolute riders (hidden, always 1km)
+        abs_riders, _, _, _, _ = compute_absolute_riders(orders_xy, shops_xy, radius=1.0)
 
-        order_id_to_xy = {"order_" + str(i): xy for i, xy in enumerate(orders_xy)}
-        COLORS = ["#ffd700", "#ff6b81", "#7bed9f", "#70a1ff", "#eccc68",
-                  "#ff4757", "#2ed573", "#a29bfe", "#fd79a8", "#00cec9"]
+        # STEP 2: Decide difficulty
+        difficulty, radius = decide_difficulty(n_riders, abs_riders)
 
+        # STEP 3: Run drills
         drill_maps = []
+        current_orders_xy = list(orders_xy)
+        current_orders_indices = list(range(len(orders_xy)))
+        current_riders_xy = list(riders_xy)
+        all_delivered = []
+        all_undelivered = list(range(len(orders_xy)))
+        drill_num = 0
+        total_dist_traveled = 0.0
         done = False
-        step = 0
-        last_reward = None
 
-        while not done and step < 25:
-            step += 1
-            try:
-                assignments = env.compute_action_from_state()
-            except Exception as ae:
-                assignments = {}
+        while not done and drill_num < 10 and current_orders_xy:
+            drill_num += 1
+            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs, sr_regs = \
+                run_delivery_drill(
+                    current_orders_xy, shops_xy, current_riders_xy,
+                    radius, {}
+                )
 
-            try:
-                action = DeliveryAction(assignments=assignments)
-                obs, reward, done, info = env.step(action)
-                last_reward = reward
-            except Exception as se:
-                import traceback
-                return (pd.DataFrame([["Step Error", str(se)]], columns=["Metric", "Value"]),
-                        None, None, None, None, None, "Step error: " + str(se))
+            # Map local indices back to global indices
+            delivered_global = [current_orders_indices[i] for i in delivered_local]
+            undelivered_global = [current_orders_indices[i] for i in undelivered_local]
+            all_delivered.extend(delivered_global)
 
-            connections = []
-            try:
-                for ci, (rid, asgn) in enumerate(assignments.items()):
-                    sid = asgn.get("shop_id", "")
-                    oids = asgn.get("order_ids", [])
-                    if not sid:
-                        continue
-                    color = COLORS[ci % len(COLORS)]
-                    rider_obj = next((r for r in env._state["riders"] if r.id == rid), None)
-                    r_xy = (rider_obj.position.x, rider_obj.position.y) if rider_obj else None
-                    shop_obj = next((s for s in env._state["shops"] if s.id == sid), None)
-                    s_xy = (shop_obj.position.x, shop_obj.position.y) if shop_obj else None
-                    if r_xy and s_xy:
-                        connections.append({"points": [r_xy, s_xy], "color": color})
-                    for oid in oids:
-                        o_xy = order_id_to_xy.get(oid)
-                        if s_xy and o_xy:
-                            connections.append({"points": [s_xy, o_xy], "color": color})
-            except Exception:
-                pass
+            # Compute distances for this drill
+            for r_idx, info in rider_asgn.items():
+                if r_idx < len(current_riders_xy):
+                    r_pos = current_riders_xy[r_idx]
+                    for si in info.get("shops", []):
+                        if si < len(shops_xy):
+                            total_dist_traveled += euclidean_km(r_pos, shops_xy[si])
+                    for oi in info.get("orders", []):
+                        if oi < len(current_orders_xy) and info.get("shops"):
+                            si = info["shops"][0]
+                            if si < len(shops_xy):
+                                total_dist_traveled += euclidean_km(shops_xy[si], current_orders_xy[oi])
 
-            try:
-                idle_rids = [r.id for r in env._state["riders"]
-                             if r.id not in assignments or not assignments.get(r.id, {}).get("shop_id")]
-                current_riders_xy = [(r.position.x, r.position.y) for r in env._state["riders"]]
-                or_circles = [{"cx": r.center.x, "cy": r.center.y, "radius": r.radius}
-                              for r in env._state["order_regions"]]
-                sr_circles = [{"cx": r.center.x, "cy": r.center.y, "radius": r.radius}
-                              for r in env._state["shop_regions"]]
-            except Exception:
-                idle_rids = []
-                current_riders_xy = riders_xy
-                or_circles = []
-                sr_circles = []
-
-            fig = make_map_figure(
-                orders_xy, shops_xy, current_riders_xy, city,
-                title="Drill " + str(step) + " - " + str(reward.orders_delivered) + "/" + str(reward.orders_total) + " Delivered",
-                or_regions=or_circles, sr_regions=sr_circles, connections=connections,
-                delivered_ids=list(obs.delivered_orders),
-                undelivered_ids=list(obs.undelivered_orders),
-                idle_rider_ids=idle_rids,
+            fig = make_drill_map(
+                current_orders_xy, shops_xy, current_riders_xy, city, drill_num,
+                delivered_local, undelivered_local, rider_asgn, idle_rids,
+                or_regs, sr_regs, radius, difficulty, len(current_orders_xy)
             )
             drill_maps.append(fig)
             plt.close("all")
 
-        if last_reward is None:
-            return (pd.DataFrame([["Error", "No steps executed"]], columns=["Metric", "Value"]),
-                    None, None, None, None, None, "No steps executed.")
+            if not undelivered_local:
+                done = True
+                break
 
-        lr = last_reward
-        try:
-            s_info = env.state()
-            radius_used = str(s_info.get("radius_used", "?")) + " km"
-            n_riders_used = s_info.get("n_riders", n_riders)
-        except Exception:
-            radius_used = "?"
-            n_riders_used = n_riders
+            # DRILL LOGIC: delivered order addresses become new rider positions
+            new_rider_positions = [current_orders_xy[i] for i in delivered_local]
+            current_orders_xy = [current_orders_xy[i] for i in undelivered_local]
+            current_orders_indices = [current_orders_indices[i] for i in undelivered_local]
+            current_riders_xy = new_rider_positions
 
+            if not current_orders_xy:
+                done = True
+
+        all_undelivered = [i for i in range(n_orders) if i not in all_delivered]
+        n_delivered = len(all_delivered)
+        accuracy = round(n_delivered / n_orders * 100, 1)
+
+        # Riders actually used vs saved
+        riders_used = min(n_riders, len(rider_asgn) if 'rider_asgn' in dir() else n_riders)
+        riders_saved = n_riders - riders_used
+
+        # Episode score
+        delivery_score = n_delivered / n_orders
+        efficiency_score = riders_saved / max(1, n_riders)
+        drill_penalty = max(0, 1 - (drill_num - 1) * 0.05)
+        episode_score = round(delivery_score * 0.6 + efficiency_score * 0.2 + drill_penalty * 0.2, 4)
+
+        # Savings computation
+        # Baseline: if each rider traveled independently avg_city_km
+        W, H = _get_bounds(city)
+        city_diagonal = math.sqrt(W**2 + H**2)
+        baseline_dist = n_riders * city_diagonal * 0.5
+        dist_saved = max(0, baseline_dist - total_dist_traveled)
+        savings = compute_savings(dist_saved, riders_saved, riders_used, n_orders)
+
+        # Build stats table
         stats_rows = [
-            ["Difficulty", obs.difficulty.upper()],
-            ["City", city],
-            ["Orders Total", lr.orders_total],
-            ["Orders Delivered", lr.orders_delivered],
-            ["Accuracy", str(round(lr.accuracy, 1)) + "%"],
-            ["Riders Input", n_riders_used],
-            ["Riders Used", lr.riders_used],
-            ["Riders Saved", lr.riders_saved],
-            ["Absolute Min Riders Needed", obs.absolute_riders],
-            ["Order Regions Formed", len(obs.order_regions)],
-            ["Shop Regions Formed", len(obs.shop_regions)],
-            ["Region Radius Used", radius_used],
-            ["Number of Drills", lr.drills_taken],
-            ["Episode Score", str(round(lr.episode_score, 4)) + " / 1.0"],
-            ["Step Reward (last)", str(round(lr.value, 4))],
+            ["🎯 Difficulty", DIFFICULTY_LABELS.get(difficulty, difficulty)],
+            ["🏙️ City", city],
+            ["📦 Orders Total", n_orders],
+            ["✅ Orders Delivered", n_delivered],
+            ["📊 Accuracy", f"{accuracy}%"],
+            ["🛵 Riders Input", n_riders],
+            ["🛵 Riders Used", riders_used],
+            ["💾 Riders Saved", riders_saved],
+            ["⚡ Absolute Min Riders", abs_riders],
+            ["📍 Order Regions Formed", len(or_regs) if 'or_regs' in dir() else "?"],
+            ["🏪 Shop Regions Formed", len(sr_regs) if 'sr_regs' in dir() else "?"],
+            ["📏 Region Radius Used", f"{radius} km"],
+            ["🔄 Number of Drills", drill_num],
+            ["🏆 Episode Score", f"{episode_score} / 1.0"],
+            ["", ""],
+            ["⛽ Fuel Saved", f"{savings['fuel_saved_L']} liters"],
+            ["🌿 CO₂ Saved", f"{savings['co2_saved_kg']} kg"],
+            ["💰 Cost Saved (est.)", f"₹{savings['cost_saved_INR']}"],
+            ["⚡ Energy Saved", f"{savings['energy_saved_MJ']} MJ"],
+            ["📦 Orders per Active Rider", savings['orders_per_rider']],
+            ["🚀 Total Distance Traveled", f"{round(total_dist_traveled, 2)} km"],
         ]
+
         maps = (drill_maps + [None] * 5)[:5]
-        status = ("Agent completed " + str(lr.drills_taken) + " drill(s). Score: "
-                  + str(round(lr.episode_score, 4)) + " | Accuracy: "
-                  + str(round(lr.accuracy, 1)) + "%")
+        status = (f"✅ Agent completed {drill_num} drill(s). "
+                 f"Score: {episode_score} | Accuracy: {accuracy}% | "
+                 f"Difficulty: {difficulty.upper()} | Fuel saved: {savings['fuel_saved_L']}L")
+
         return (pd.DataFrame(stats_rows, columns=["Metric", "Value"]),
                 maps[0], maps[1], maps[2], maps[3], maps[4], status)
 
     except Exception as e:
         import traceback
         err = traceback.format_exc()
-        return (pd.DataFrame([["Error", str(e)[:300]], ["Traceback", err[:500]]], columns=["Metric", "Value"]),
-                None, None, None, None, None, "Agent error: " + str(e))
+        import pandas as pd
+        return (pd.DataFrame([["Error", str(e)[:300]], ["Trace", err[:400]]],
+                             columns=["Metric", "Value"]),
+                None, None, None, None, None, f"Agent error: {e}")
 
 
-with gr.Blocks(title="AgentDeli") as demo:
-    gr.Markdown("# AgentDeli - Adaptive Delivery Routing AI Agent\n*AI agent assigns delivery riders across real Indian cities*")
+# ---- GRADIO UI ----
+with gr.Blocks(
+    title="AgentDeli",
+    css="""
+    .gradio-container { background: #0d1117 !important; }
+    .gr-button-primary { background: #ff9f43 !important; border-color: #ff9f43 !important; }
+    .gr-button-secondary { background: #30363d !important; border-color: #30363d !important; color: white !important; }
+    footer { display: none !important; }
+    """
+) as demo:
+    gr.Markdown("""
+    # 🚚 AgentDeli — Adaptive Delivery Routing AI Agent
+    *Real-world last-mile delivery routing on actual Indian city grids. Agent learns difficulty from experience.*
+    """)
 
     with gr.Row():
-        with gr.Column(scale=1, min_width=300):
-            gr.Markdown("### Select City")
+        with gr.Column(scale=1, min_width=280):
+            gr.Markdown("### 🏙️ Select City")
             city_radio = gr.Radio(choices=CITY_LIST, value="Indore", label="City")
-            gr.Markdown("### Input Parameters")
-            n_orders_input = gr.Number(value=10, label="Number of Orders (min 1)", precision=0, minimum=1)
-            n_shops_input = gr.Number(value=10, label="Number of Shops (min 1, max = orders)", precision=0, minimum=1)
-            n_riders_input = gr.Number(value=10, label="Number of Riders (min 1)", precision=0, minimum=1)
+            gr.Markdown("### 📊 Input Parameters")
+            n_orders_input = gr.Number(value=10, label="Number of Orders (1-500)", precision=0, minimum=1, maximum=500)
+            n_shops_input = gr.Number(value=5, label="Number of Shops (max = orders)", precision=0, minimum=1, maximum=500)
+            n_riders_input = gr.Number(value=6, label="Number of Riders (min 1)", precision=0, minimum=1, maximum=500)
             with gr.Row():
-                gen_btn = gr.Button("Generate / Refresh Map", variant="secondary", size="lg")
-                run_btn = gr.Button("Confirm and Run Agent", variant="primary", size="lg")
-            status_box = gr.Textbox(label="Status", interactive=False,
-                                    value="Select a city and enter inputs, then click Generate Map.", lines=4)
-        with gr.Column(scale=2):
-            map_plot = gr.Plot(label="City Map")
+                gen_btn = gr.Button("🔄 Generate / Refresh Map", variant="secondary", size="lg")
+                run_btn = gr.Button("▶️ Confirm and Run Agent", variant="primary", size="lg")
+            status_box = gr.Textbox(
+                label="📡 Status",
+                interactive=False,
+                value="Select city and inputs, then click Generate Map.",
+                lines=5
+            )
+            if not _env_ok:
+                gr.Markdown(f"⚠️ **Running in fallback mode.** Error: `{_import_err_msg[:200]}`")
+
+        with gr.Column(scale=3):
+            map_plot = gr.Plot(label="🗺️ City Map")
 
     gr.Markdown("---")
-    gr.Markdown("## Episode Results")
-    stats_table = gr.Dataframe(label="Stats", headers=["Metric", "Value"], interactive=False, wrap=True)
-    gr.Markdown("## Delivery Maps (one per drill)")
+    gr.Markdown("## 📈 Episode Results")
+    stats_table = gr.Dataframe(
+        label="Stats & Savings",
+        headers=["Metric", "Value"],
+        interactive=False,
+        wrap=True
+    )
+    gr.Markdown("## 🗺️ Delivery Maps (one per drill)")
     with gr.Row():
         drill1 = gr.Plot(label="Drill 1")
         drill2 = gr.Plot(label="Drill 2")
