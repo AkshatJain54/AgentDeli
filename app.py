@@ -1,7 +1,8 @@
 # ===========================================================================
 # CRITICAL FIX: Patch Jinja2 before importing Gradio.
-# Jinja2 3.1.4+ uses a dict as part of its template cache key, which is
-# unhashable and crashes Gradio 4.44.x. This patch restores 3.1.3 behavior.
+# The bug: newer Jinja2 passes a dict as globals, which breaks the cache key
+# AND was being accidentally passed as the template 'name' to loader.load().
+# This patch ensures name is always a string and globals is handled safely.
 # ===========================================================================
 import weakref
 
@@ -11,11 +12,15 @@ def _patch_jinja2():
         _orig = Environment._load_template
 
         def _safe_load_template(self, name, globals=None):
+            if isinstance(name, dict):
+                name = list(name.keys())[0] if name else ""
+            if globals is not None and not isinstance(globals, dict):
+                globals = None
             try:
                 return _orig(self, name, globals)
             except TypeError:
                 if self.loader is None:
-                    raise TypeError("no loader for this environment specified")
+                    raise
                 cache_key = (weakref.ref(self), name)
                 if self.cache is not None:
                     try:
@@ -28,11 +33,7 @@ def _patch_jinja2():
                             return template
                     except Exception:
                         pass
-                try:
-                    merged = self.make_globals(globals or {})
-                except Exception:
-                    merged = globals or {}
-                template = self.loader.load(self, name, merged)
+                template = self.loader.load(self, name, self.make_globals(globals or {}))
                 if self.cache is not None:
                     try:
                         self.cache[cache_key] = template
