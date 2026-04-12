@@ -1,6 +1,6 @@
 {
-  "total_episodes": 4,
-  "avg_accuracy": 100.0,
+  "total_episodes": 8,
+  "avg_accuracy": 97.5,
   "difficulty_thresholds": {
     "easy_min_ratio": 1.0,
     "medium_min_ratio": 0.45,
@@ -55,6 +55,50 @@
       "delivered": 20,
       "drills": 3,
       "score": 0.7666666666666666,
+      "accuracy": 100.0
+    },
+    {
+      "difficulty": "easy",
+      "city": "Indore",
+      "n_orders": 10,
+      "n_riders": 12,
+      "absolute_riders": 9,
+      "delivered": 10,
+      "drills": 2,
+      "score": 0.8833333333333333,
+      "accuracy": 100.0
+    },
+    {
+      "difficulty": "medium",
+      "city": "Indore",
+      "n_orders": 10,
+      "n_riders": 5,
+      "absolute_riders": 10,
+      "delivered": 8,
+      "drills": 3,
+      "score": 0.0,
+      "accuracy": 80.0
+    },
+    {
+      "difficulty": "hard",
+      "city": "Indore",
+      "n_orders": 15,
+      "n_riders": 4,
+      "absolute_riders": 9,
+      "delivered": 15,
+      "drills": 3,
+      "score": 0.7166666666666667,
+      "accuracy": 100.0
+    },
+    {
+      "difficulty": "super_hard",
+      "city": "Indore",
+      "n_orders": 20,
+      "n_riders": 2,
+      "absolute_riders": 10,
+      "delivered": 20,
+      "drills": 4,
+      "score": 0.65,
       "accuracy": 100.0
     }
   ]
