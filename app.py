@@ -362,8 +362,7 @@ def run_agent(city: str, n_orders, n_shops, n_riders):
 # ---------------------------------------------------------------------------
 
 with gr.Blocks(
-    title="AgentDeli — Adaptive Delivery Routing AI",
-    ,
+    title="AgentDeli â€" Adaptive Delivery Routing AI",
     css="""
         body { font-family: 'Segoe UI', Arial, sans-serif; }
         #header h1 { font-size: 2rem; font-weight: 800; }
