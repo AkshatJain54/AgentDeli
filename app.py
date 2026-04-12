@@ -458,4 +458,4 @@ with gr.Blocks(
 
 
 if __name__ == "__main__":
-    (Get-Content app.py) -replace 'demo\.launch\(server_name="0\.0\.0\.0", server_port=7860, share=False\)', 'demo.launch()' | Set-Content app.py
+demo.launch()
