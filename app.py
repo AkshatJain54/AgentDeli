@@ -4,6 +4,7 @@ import sys
 import math
 import random
 import html
+import traceback
 from typing import Dict, List, Tuple, Any
 
 import pandas as pd
@@ -17,6 +18,10 @@ from delivery_env.generator import (
     compute_absolute_riders,
     decide_difficulty,
     run_delivery_drill,
+    reset_rewards,
+    add_reward,
+    update_difficulty_history,
+    REWARD_LOG
 )
 
 # ---- Constants & Config ----
@@ -51,13 +56,17 @@ _map_state = {}
 
 # ---- Helper Functions ----
 def haversine_km(p1, p2):
-    R = 6371
-    lat1, lon1 = math.radians(p1[0]), math.radians(p1[1])
-    lat2, lon2 = math.radians(p2[0]), math.radians(p2[1])
-    dlat = lat2 - lat1
-    dlon = lon2 - lon1
-    a = math.sin(dlat/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin(dlon/2)**2
-    return R * 2 * math.asin(math.sqrt(a))
+    try:
+        if p1 == p2: return 0.0
+        R = 6371
+        lat1, lon1 = math.radians(p1[0]), math.radians(p1[1])
+        lat2, lon2 = math.radians(p2[0]), math.radians(p2[1])
+        dlat = lat2 - lat1
+        dlon = lon2 - lon1
+        a = math.sin(dlat/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin(dlon/2)**2
+        return R * 2 * math.asin(math.sqrt(max(0.0, min(1.0, a))))
+    except Exception:
+        return 0.0
 
 def latlon_to_km(lat, lon, lat_center, lon_center):
     x_km = (lon - lon_center) * 111.32 * math.cos(math.radians(lat_center))
@@ -127,83 +136,107 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                    delivered_local, undelivered_local, rider_asgn,
                    idle_rids, or_regions, sr_regions, radius_km,
                    difficulty, n_total_orders):
-    cfg = CITY_DATA[city]
-    center_lat, center_lon = cfg["center"]
-    m = folium.Map(location=cfg["center"], zoom_start=12, tiles="OpenStreetMap")
-    
-    radius_meters = radius_km * 1000
+    try:
+        cfg = CITY_DATA[city]
+        center_lat, center_lon = cfg["center"]
+        m = folium.Map(location=cfg["center"], zoom_start=12, tiles="OpenStreetMap")
+        radius_meters = radius_km * 1000
 
-    # Draw Order Regions
-    for r in (or_regions or []):
-        lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
-        folium.Circle(
-            location=[lat, lon],
-            radius=radius_meters,
-            color="cyan",
-            fill=True,
-            fill_opacity=0.06,
-            dash_array="10"
-        ).add_to(m)
+        for r in (or_regions or []):
+            if len(r.get("members", [])) >= 2:
+                lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
+                folium.Circle(
+                    location=[lat, lon], radius=radius_meters, color="cyan", 
+                    fill=True, fill_opacity=0.06, dash_array="10"
+                ).add_to(m)
 
-    # Draw Shop Regions
-    for r in (sr_regions or []):
-        lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
-        folium.Circle(
-            location=[lat, lon],
-            radius=radius_meters,
-            color="orange",
-            fill=True,
-            fill_opacity=0.06,
-            dash_array="10"
-        ).add_to(m)
+        for r in (sr_regions or []):
+            if len(r.get("members", [])) >= 2:
+                lat, lon = km_to_latlon(r["cx"], r["cy"], center_lat, center_lon)
+                folium.Circle(
+                    location=[lat, lon], radius=radius_meters, color="orange", 
+                    fill=True, fill_opacity=0.06, dash_array="10"
+                ).add_to(m)
 
-    # Connections
-    for rider_idx, info in (rider_asgn or {}).items():
-        color = RIDER_COLORS[rider_idx % len(RIDER_COLORS)]
-        if rider_idx >= len(curr_riders_gps): continue
-        r_gps = curr_riders_gps[rider_idx]
-        
-        for shop_idx in info.get("shops", []):
-            if shop_idx < len(shops_gps):
-                s_gps = shops_gps[shop_idx]
-                folium.PolyLine([r_gps, s_gps], color=color, weight=4, opacity=0.8).add_to(m)
+        for rider_idx, info in (rider_asgn or {}).items():
+            if type(rider_idx) is not int:
+                rider_idx = int(rider_idx)
+            color = RIDER_COLORS[rider_idx % len(RIDER_COLORS)]
+            if rider_idx < len(curr_riders_gps):
+                r_gps = curr_riders_gps[rider_idx]
+                for si in info.get("shops", []):
+                    if si < len(shops_gps):
+                        s_gps = shops_gps[si]
+                        folium.PolyLine([r_gps, s_gps], color=color, weight=3, opacity=0.8).add_to(m)
+                        for oi in info.get("orders", []):
+                            if oi < len(curr_orders_gps):
+                                o_gps = curr_orders_gps[oi]
+                                folium.PolyLine([s_gps, o_gps], color=color, weight=2, opacity=0.6, dash_array="10, 5").add_to(m)
+
+        for i, (lat, lon) in enumerate(curr_orders_gps):
+            if i in delivered_local:
+                folium.CircleMarker(
+                    location=[lat, lon], radius=6, color="blue", fill=True, fill_opacity=0.9, tooltip=f"Order O{i+1} (Delivered)"
+                ).add_to(m)
+            else:
+                folium.CircleMarker(
+                    location=[lat, lon], radius=6, color="red", fill=True, fill_opacity=0.9, tooltip=f"Order O{i+1} (Undelivered)"
+                ).add_to(m)
                 
-                for order_idx in info.get("orders", []):
-                    if order_idx < len(curr_orders_gps):
-                        o_gps = curr_orders_gps[order_idx]
-                        folium.PolyLine([s_gps, o_gps], color=color, weight=2, opacity=0.6, dash_array="10, 5").add_to(m)
-
-    # Markers
-    for i, (lat, lon) in enumerate(curr_orders_gps):
-        if i in delivered_local:
-            folium.Marker([lat, lon], icon=folium.Icon(color='blue'), tooltip=f"Order O{i+1} (Delivered)").add_to(m)
-        else:
-            folium.Marker([lat, lon], icon=folium.Icon(color='red', icon='times', prefix='fa'), tooltip=f"Order O{i+1} (Undelivered)").add_to(m)
-            
-    for i, (lat, lon) in enumerate(shops_gps):
-        folium.Marker(
-            location=[lat, lon],
-            icon=folium.DivIcon(
-                html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
-                icon_anchor=(10, 10)
-            ),
-            tooltip=f"Shop S{i+1}"
-        ).add_to(m)
-        
-    for i, (lat, lon) in enumerate(curr_riders_gps):
-        if i in idle_rids:
-            folium.Marker([lat, lon], icon=folium.Icon(color='lightgray', icon='star', prefix='fa'), tooltip=f"Rider R{i+1} (Idle)").add_to(m)
-        else:
+        for i, (lat, lon) in enumerate(shops_gps):
             folium.Marker(
                 location=[lat, lon],
                 icon=folium.DivIcon(
-                    html=f'<div style="width: 18px; height: 18px; border-radius: 50%; background-color: green; border: 2px solid darkgreen; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; color: white;">&#9733;</div>',
-                    icon_anchor=(9, 9)
+                    html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                    icon_anchor=(10, 10)
                 ),
-                tooltip=f"Rider R{i+1} (Active)"
+                tooltip=f"Shop S{i+1}"
             ).add_to(m)
-        
-    return get_map_html(m)
+
+        for i, (lat, lon) in enumerate(curr_riders_gps):
+            if i in idle_rids:
+                folium.Marker(location=[lat, lon], icon=folium.Icon(color='lightgray', icon='star', prefix='fa'), tooltip=f"Rider R{i+1} (Idle)").add_to(m)
+            else:
+                color = RIDER_COLORS[i % len(RIDER_COLORS)]
+                folium.Marker(
+                    location=[lat, lon],
+                    icon=folium.DivIcon(
+                        html=f'<div style="font-size: 24px; color: {color}; text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;">&#9733;</div>',
+                        icon_anchor=(12, 12)
+                    ),
+                    tooltip=f"Rider R{i+1} (Active)"
+                ).add_to(m)
+
+        legend_html = '''
+        <div style="position: fixed; 
+             bottom: 50px; left: 50px; width: 170px; height: auto; 
+             border:2px solid grey; z-index:9999; font-size:14px;
+             background-color:white; opacity: 0.9; padding: 10px;">
+             <b>Map Legend</b><br>
+             <i style="color:blue; font-size:16px;">&#9679;</i> Delivered<br>
+             <i style="color:red; font-size:16px;">&#9679;</i> Undelivered<br>
+             <i style="color:green; font-size:16px;">&#9733;</i> Active Rider<br>
+             <i style="color:grey; font-size:16px;">&#9733;</i> Idle Rider<br>
+             &nbsp;<i style="border-top: 3px solid black; width:15px; display:inline-block"></i> R &rarr; S<br>
+             &nbsp;<i style="border-top: 2px dashed black; width:15px; display:inline-block"></i> S &rarr; O<br>
+             <i style="border: 2px dashed cyan; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Order Reg<br>
+             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Reg
+        </div>
+        '''
+        m.get_root().html.add_child(folium.Element(legend_html))
+
+        title_html = f'''
+        <div style="position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+             width: auto; height: auto; border: 2px solid darkgray; z-index: 9999; 
+             background-color: white; opacity: 0.9; padding: 5px 15px; border-radius: 8px; font-weight: bold;">
+             Drill {drill_num} | Difficulty: {difficulty.upper()} | Delivered: {len(delivered_local)}
+        </div>
+        '''
+        m.get_root().html.add_child(folium.Element(title_html))
+
+        return get_map_html(m)
+    except Exception as e:
+        return f'<div style="color:red; padding:20px;">Map render error: {str(e)}</div>'
 
 # ---- Simulation Logic ----
 
@@ -261,6 +294,19 @@ def run_agent(city, n_orders, n_shops, n_riders):
         shops_gps = _map_state["shops"]
         riders_gps = _map_state["riders"]
         
+        o2s_map = _map_state.get("o2s_map")
+        if not o2s_map or _map_state.get("n_orders") != n_orders or _map_state.get("n_shops") != n_shops:
+            o2s_map = {}
+            unassigned = list(range(n_orders))
+            random.shuffle(unassigned)
+            for s in range(n_shops):
+                if unassigned:
+                    o = unassigned.pop()
+                    o2s_map[o] = s
+            for o in unassigned:
+                o2s_map[o] = random.randint(0, n_shops - 1)
+            _map_state["o2s_map"] = o2s_map
+            
         center_lat, center_lon = CITY_DATA[city]["center"]
         
         # Convert GPS to KM for original generator logic
@@ -269,12 +315,13 @@ def run_agent(city, n_orders, n_shops, n_riders):
         riders_km = [latlon_to_km(lat, lon, center_lat, center_lon) for lat, lon in riders_gps]
 
         # Phase 1: absolute riders
-        abs_riders, _, _, _, _ = compute_absolute_riders(orders_km, shops_km, radius=1.0)
+        abs_riders = compute_absolute_riders(orders_km, shops_km, o2s_map, radius=1.0)
 
         # Phase 2: difficulty + radius
         difficulty, radius = decide_difficulty(n_riders, abs_riders)
 
         # Phase 3: run drills
+        reset_rewards()
         drill_htmls = []
         current_orders_km = list(orders_km)
         current_orders_indices = list(range(len(orders_km)))
@@ -287,8 +334,11 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         while not done and drill_num < 10 and current_orders_km:
             drill_num += 1
-            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs, sr_regs = \
-                run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, {})
+            
+            local_o2s_map = {local_idx: o2s_map[global_idx] for local_idx, global_idx in enumerate(current_orders_indices)}
+            
+            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs, sr_regs, _ = \
+                run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, local_o2s_map, drill_num)
 
             # Map local -> global
             delivered_global = [current_orders_indices[i] for i in delivered_local]
@@ -307,9 +357,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
                             s_gps = shops_gps[si]
                             total_dist_traveled += haversine_km(r_gps, s_gps)
                     for oi in info.get("orders", []):
-                        if oi < len(curr_orders_gps) and info.get("shops"):
+                        if info.get("shops"):
                             si = info["shops"][0]
-                            if si < len(shops_gps):
+                            if si < len(shops_gps) and oi < len(curr_orders_gps):
                                 s_gps = shops_gps[si]
                                 o_gps = curr_orders_gps[oi]
                                 total_dist_traveled += haversine_km(s_gps, o_gps)
@@ -330,8 +380,12 @@ def run_agent(city, n_orders, n_shops, n_riders):
             new_riders_km = [current_orders_km[i] for i in delivered_local]
             current_orders_km = [current_orders_km[i] for i in undelivered_local]
             current_orders_indices = [current_orders_indices[i] for i in undelivered_local]
-            current_riders_km = new_riders_km
+            if new_riders_km:
+                current_riders_km = new_riders_km
 
+            if drill_num > 1:
+                add_reward(-0.1 * (drill_num - 1))
+                
             if not current_orders_km: done = True
 
         n_delivered = len(all_delivered_global)
@@ -340,10 +394,15 @@ def run_agent(city, n_orders, n_shops, n_riders):
         riders_saved = max(0, n_riders - riders_used)
         
         # Scoring
+        total_rewards = REWARD_LOG.get("accumulated", 0.0)
+        reward_score_norm = max(0.0, min(1.0, (total_rewards + n_orders) / (n_orders * 2.0 + 5)))
+        
         delivery_score = n_delivered / max(n_orders, 1)
         efficiency_score = riders_saved / max(n_riders, 1)
-        drill_factor = max(0.0, 1.0 - (drill_num - 1) * 0.05)
-        episode_score = round(delivery_score * 0.60 + efficiency_score * 0.20 + drill_factor * 0.20, 4)
+        drill_factor = max(0.0, 1.0 - (drill_num - 1) * 0.08)
+        episode_score = round(delivery_score * 0.50 + efficiency_score * 0.15 + drill_factor * 0.15 + reward_score_norm * 0.20, 4)
+
+        update_difficulty_history(difficulty, episode_score)
 
         # Baseline comparison based on real coordinates
         city_diff_lat = CITY_DATA[city]["lat_range"][1] - CITY_DATA[city]["lat_range"][0]
@@ -368,7 +427,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Absolute Min Riders Needed", str(abs_riders)],
             ["Region Radius Used", f"{radius} km"],
             ["Number of Drills", str(drill_num)],
-            ["Reward Score", f"{episode_score} / 1.0"],
+            ["Reward Score", f"{episode_score} / 1.00"],
+            ["Total Rewards Acc", f"{round(total_rewards, 2)}"],
             ["--- SAVINGS ---", "---"],
             ["Fuel Saved (liters)", str(sav["fuel_L"])],
             ["CO2 Saved (kg)", str(sav["co2_kg"])],
