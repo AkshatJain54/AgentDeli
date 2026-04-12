@@ -1,10 +1,13 @@
+"""
+Pydantic v2 models for AgentDeli delivery routing environment.
+"""
 from pydantic import BaseModel
 from typing import Dict, List, Optional, Any
 
 
 class Position(BaseModel):
-    x: float
-    y: float
+    x: float  # km from city origin (west edge)
+    y: float  # km from city origin (south edge)
 
 
 class OrderEntity(BaseModel):
@@ -16,7 +19,7 @@ class OrderEntity(BaseModel):
 class ShopEntity(BaseModel):
     id: str
     position: Position
-    order_ids: List[str] = []  # orders this shop must deliver
+    order_ids: List[str] = []
 
 
 class RiderEntity(BaseModel):
@@ -29,8 +32,9 @@ class Region(BaseModel):
     id: str
     center: Position
     radius: float
-    member_ids: List[str]  # order or shop ids in this region
+    member_ids: List[str]
     total_internal_distance: float = 0.0
+    region_type: str = "order"  # "order" or "shop"
 
 
 class DeliveryObservation(BaseModel):
@@ -39,28 +43,29 @@ class DeliveryObservation(BaseModel):
     riders: List[RiderEntity]
     order_regions: List[Region]
     shop_regions: List[Region]
-    assignments: Dict[str, Dict[str, Any]]  # rider_id -> {shop_id, order_ids}
-    delivered_orders: List[str]
-    undelivered_orders: List[str]
-    current_drill: int
-    current_step: int
-    difficulty: str
-    absolute_riders: int
-    episode_score: float
-    accuracy: float
+    assignments: Dict[str, Any] = {}
+    delivered_orders: List[str] = []
+    undelivered_orders: List[str] = []
+    current_drill: int = 1
+    current_step: int = 0
+    difficulty: str = "easy"
+    absolute_riders: int = 0
+    episode_score: float = 0.0
+    accuracy: float = 0.0
+    city: str = "Indore"
 
 
 class DeliveryAction(BaseModel):
-    assignments: Dict[str, Dict[str, Any]]  # rider_id -> {shop_id: str, order_ids: list}
+    assignments: Dict[str, Any] = {}
 
 
 class StepReward(BaseModel):
-    value: float
-    breakdown: Dict[str, float]
-    episode_score: float
-    accuracy: float
-    orders_delivered: int
-    orders_total: int
-    drills_taken: int
-    riders_used: int
-    riders_saved: int
+    value: float = 0.0
+    breakdown: Dict[str, float] = {}
+    episode_score: float = 0.0
+    accuracy: float = 0.0
+    orders_delivered: int = 0
+    orders_total: int = 0
+    drills_taken: int = 1
+    riders_used: int = 0
+    riders_saved: int = 0

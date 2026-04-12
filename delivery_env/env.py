@@ -1,6 +1,7 @@
 """
 DeliveryEnv — OpenEnv-compliant last-mile delivery routing environment.
-Implements full OpenEnv interface: reset(), step(), state()
+Implements reset(), step(), state() interfaces.
+Lazy OpenAI client — never crashes at import time.
 """
 import json
 import math
@@ -9,86 +10,84 @@ import random
 from typing import Any, Dict, List, Optional, Tuple
 
 from .models import (
-    DeliveryObservation,
-    DeliveryAction,
-    StepReward,
-    OrderEntity,
-    ShopEntity,
-    RiderEntity,
-    Region,
-    Position,
+    DeliveryObservation, DeliveryAction, StepReward,
+    OrderEntity, ShopEntity, RiderEntity, Region, Position,
 )
 from .generator import (
     build_circular_regions,
+    resolve_conflicts_and_match,
     compute_absolute_riders,
     assign_riders_to_shops,
+    compute_delivery_results,
+    generate_random_positions,
+    get_city_km_bounds,
+    euclidean_km,
 )
+
+MEMORY_FILE = "agent_memory.json"
+
+
+def load_memory() -> Dict:
+    if os.path.exists(MEMORY_FILE):
+        try:
+            with open(MEMORY_FILE) as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {
+        "total_episodes": 0,
+        "avg_accuracy": 0.0,
+        "difficulty_thresholds": {
+            "easy_min_ratio": 1.0,
+            "medium_min_ratio": 0.45,
+            "hard_min_ratio": 0.20,
+        },
+        "radius_config": {
+            "easy": 1.0,
+            "medium": 1.5,
+            "hard": 2.0,
+            "super_hard": 2.5,
+        },
+        "episodes": [],
+    }
+
+
+def save_memory(mem: Dict) -> None:
+    try:
+        with open(MEMORY_FILE, "w") as f:
+            json.dump(mem, f, indent=2)
+    except Exception:
+        pass
 
 
 class DeliveryEnv:
-    """OpenEnv-compliant last-mile delivery routing environment."""
-
-    MEMORY_FILE = "agent_memory.json"
+    """OpenEnv-compliant adaptive delivery routing environment."""
 
     def __init__(self):
-        self.memory = self._load_memory()
+        self.memory = load_memory()
         self._state: Dict[str, Any] = {}
+        # Lazy client — stored config only
         self._api_key = os.environ.get("OPENAI_API_KEY", "dummy")
         self._base_url = os.environ.get("API_BASE_URL", "https://api.openai.com/v1")
         self.model_name = os.environ.get("MODEL_NAME", "gpt-4o-mini")
-        self.client = None  # Created lazily on first use
+        self.client = None  # created lazily
 
     def _get_client(self):
         if self.client is None:
-            from openai import OpenAI
-            self.client = OpenAI(
-                api_key=self._api_key,
-                base_url=self._base_url
-            )
+            try:
+                from openai import OpenAI
+                self.client = OpenAI(api_key=self._api_key, base_url=self._base_url)
+            except Exception:
+                self.client = None
         return self.client
 
-    # ------------------------------------------------------------------ #
-    # Memory helpers
-    # ------------------------------------------------------------------ #
-
-    def _load_memory(self) -> Dict:
-        if os.path.exists(self.MEMORY_FILE):
-            try:
-                with open(self.MEMORY_FILE) as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return {
-            "total_episodes": 0,
-            "avg_accuracy": 0.0,
-            "difficulty_thresholds": {
-                "easy_min_ratio": 1.0,
-                "medium_min_ratio": 0.45,
-                "hard_min_ratio": 0.20,
-            },
-            "radius_config": {
-                "easy": 1.0,
-                "medium": 1.5,
-                "hard": 2.0,
-                "super_hard": 2.5,
-            },
-            "episodes": [],
-        }
-
-    def _save_memory(self) -> None:
-        try:
-            with open(self.MEMORY_FILE, "w") as f:
-                json.dump(self.memory, f, indent=2)
-        except Exception:
-            pass
-
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
     # Difficulty helpers
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
 
-    def _select_difficulty(self, n_riders: int, absolute_riders: int) -> str:
+    def _select_difficulty(self, n_riders: int, abs_riders: int) -> str:
         t = self.memory["difficulty_thresholds"]
-        ratio = n_riders / max(absolute_riders, 1)
+        ratio = n_riders / max(abs_riders, 1)
         if ratio >= t["easy_min_ratio"]:
             return "easy"
         elif ratio >= t["medium_min_ratio"]:
@@ -101,9 +100,9 @@ class DeliveryEnv:
     def _get_radius(self, difficulty: str) -> float:
         return float(self.memory["radius_config"].get(difficulty, 1.0))
 
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
     # reset()
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
 
     def reset(
         self,
@@ -111,156 +110,131 @@ class DeliveryEnv:
         n_orders: int = None,
         n_shops: int = None,
         n_riders: int = None,
+        city: str = "Indore",
         seed_positions: dict = None,
     ) -> DeliveryObservation:
         """
-        Reset the environment.
+        Reset environment.
 
-        Parameters
-        ----------
-        task          : one of easy / medium / hard / super_hard
-                        (used for inference.py task-based runs)
-        n_orders      : user-provided order count
-        n_shops       : user-provided shop count
-        n_riders      : user-provided rider count
-        seed_positions: pre-set positions dict (used when user confirms a map):
-                        {"orders": [(x,y)...], "shops": [(x,y)...], "riders": [(x,y)...]}
+        task          : easy / medium / hard / super_hard  (used by inference.py)
+        n_orders      : total order count
+        n_shops       : shop count (capped at n_orders)
+        n_riders      : rider count
+        city          : one of the 7 Indian cities
+        seed_positions: {"orders": [(x,y)...], "shops": [...], "riders": [...]}
+                        If provided, positions are used as-is instead of random.
         """
-        task_defaults = {"easy": 5, "medium": 10, "hard": 10, "super_hard": 15}
-        n = task_defaults.get(task, 10)
-
+        # Default counts per task (for inference.py)
+        task_counts = {
+            "easy":       (10, 10, 12),
+            "medium":     (10, 10,  5),
+            "hard":       (15, 10,  4),
+            "super_hard": (20, 10,  2),
+        }
+        def_o, def_s, def_r = task_counts.get(task, (10, 10, 10))
         if n_orders is None:
-            n_orders = n
+            n_orders = def_o
         if n_shops is None:
-            n_shops = min(n, n_orders)
+            n_shops = def_s
         if n_riders is None:
-            abs_r = max(1, n_orders // 2)
-            if task == "easy":
-                n_riders = abs_r + 2
-            elif task == "medium":
-                n_riders = max(1, int(abs_r * 0.6))
-            elif task == "hard":
-                n_riders = max(1, int(abs_r * 0.35))
-            else:
-                n_riders = max(1, int(abs_r * 0.15))
+            n_riders = def_r
 
-        # Enforce: shops cannot exceed orders
-        n_shops = min(n_shops, n_orders)
+        n_orders = max(1, int(n_orders))
+        n_shops = max(1, min(int(n_shops), n_orders))
+        n_riders = max(1, int(n_riders))
 
-        # ---- Generate positions ----
+        # Generate or use seed positions
         if seed_positions:
-            orders_pos = list(seed_positions["orders"])
-            shops_pos = list(seed_positions["shops"])
-            riders_pos = list(seed_positions["riders"])
+            orders_xy = list(seed_positions["orders"])[:n_orders]
+            shops_xy = list(seed_positions["shops"])[:n_shops]
+            riders_xy = list(seed_positions["riders"])[:n_riders]
         else:
-            orders_pos = [
-                (random.uniform(0.5, 9.5), random.uniform(0.5, 9.5))
-                for _ in range(n_orders)
-            ]
-            shops_pos = [
-                (random.uniform(0.5, 9.5), random.uniform(0.5, 9.5))
-                for _ in range(n_shops)
-            ]
-            riders_pos = [
-                (random.uniform(0.5, 9.5), random.uniform(0.5, 9.5))
-                for _ in range(n_riders)
-            ]
+            orders_xy = generate_random_positions(n_orders, city)
+            shops_xy = generate_random_positions(n_shops, city)
+            riders_xy = generate_random_positions(n_riders, city)
 
-        # ---- Assign shops to orders (every shop gets ≥1 order) ----
-        shop_order_map: Dict[int, List[int]] = {i: [] for i in range(n_shops)}
-        order_shop_map: Dict[int, int] = {}
+        # Assign shops to orders (each shop gets ≥1 order)
+        shop_to_orders: Dict[int, List[int]] = {i: [] for i in range(n_shops)}
+        order_to_shop: Dict[int, int] = {}
 
-        # First pass: guarantee each shop has at least one order
-        shop_indices = list(range(n_shops))
-        random.shuffle(shop_indices)
-        for rank, shop_idx in enumerate(shop_indices):
-            order_idx = rank % n_orders
-            shop_order_map[shop_idx].append(order_idx)
-            order_shop_map[order_idx] = shop_idx
+        # First pass: guarantee coverage — one order per shop
+        indices = list(range(n_shops))
+        random.shuffle(indices)
+        for rank, si in enumerate(indices):
+            oi = rank % n_orders
+            if oi not in order_to_shop:
+                shop_to_orders[si].append(oi)
+                order_to_shop[oi] = si
 
-        # Second pass: assign any uncovered orders
-        for order_idx in range(n_orders):
-            if order_idx not in order_shop_map:
-                shop_idx = random.randint(0, n_shops - 1)
-                shop_order_map[shop_idx].append(order_idx)
-                order_shop_map[order_idx] = shop_idx
+        # Second pass: assign remaining uncovered orders
+        for oi in range(n_orders):
+            if oi not in order_to_shop:
+                si = random.randint(0, n_shops - 1)
+                shop_to_orders[si].append(oi)
+                order_to_shop[oi] = si
 
-        # ---- Build entity objects ----
+        # Build entity objects
         orders: List[OrderEntity] = [
             OrderEntity(
                 id=f"order_{i}",
-                position=Position(x=orders_pos[i][0], y=orders_pos[i][1]),
-                shop_id=f"shop_{order_shop_map.get(i, 0)}",
+                position=Position(x=orders_xy[i][0], y=orders_xy[i][1]),
+                shop_id=f"shop_{order_to_shop[i]}",
             )
             for i in range(n_orders)
         ]
         shops: List[ShopEntity] = [
             ShopEntity(
                 id=f"shop_{i}",
-                position=Position(x=shops_pos[i][0], y=shops_pos[i][1]),
-                order_ids=[f"order_{j}" for j in shop_order_map[i]],
+                position=Position(x=shops_xy[i][0], y=shops_xy[i][1]),
+                order_ids=[f"order_{j}" for j in shop_to_orders[i]],
             )
             for i in range(n_shops)
         ]
         riders: List[RiderEntity] = [
             RiderEntity(
                 id=f"rider_{i}",
-                position=Position(x=riders_pos[i][0], y=riders_pos[i][1]),
+                position=Position(x=riders_xy[i][0], y=riders_xy[i][1]),
                 available=True,
             )
             for i in range(n_riders)
         ]
 
-        # ---- Compute absolute riders (always radius=1.0, hidden) ----
+        # Phase 1: Absolute rider count (always 1km, hidden)
         abs_riders = compute_absolute_riders(
             [(o.position.x, o.position.y) for o in orders],
             [(s.position.x, s.position.y) for s in shops],
-            radius=1.0,
         )
 
-        # ---- Select difficulty ----
-        # For interactive runs use adaptive selection;
-        # for task-based (inference.py) use the supplied task name directly.
-        if seed_positions is not None or (
-            n_orders is not None and n_shops is not None and n_riders is not None
-            and seed_positions is None
-            and task == "easy"
-        ):
-            difficulty = self._select_difficulty(n_riders, abs_riders)
+        # Phase 2: Select difficulty
+        if task in ("easy", "medium", "hard", "super_hard"):
+            difficulty = task  # inference.py explicit override
         else:
-            difficulty = task
+            difficulty = self._select_difficulty(n_riders, abs_riders)
 
         radius = self._get_radius(difficulty)
 
-        # ---- Build regions ----
-        order_region_data = build_circular_regions(
-            [{"id": o.id, "x": o.position.x, "y": o.position.y} for o in orders],
-            radius,
-        )
-        shop_region_data = build_circular_regions(
-            [{"id": s.id, "x": s.position.x, "y": s.position.y} for s in shops],
-            radius,
-        )
+        # Phase 3: Build regions with difficulty radius
+        o_ents = [{"id": o.id, "x": o.position.x, "y": o.position.y} for o in orders]
+        s_ents = [{"id": s.id, "x": s.position.x, "y": s.position.y} for s in shops]
+
+        or_data = build_circular_regions(o_ents, radius)
+        sr_data = build_circular_regions(s_ents, radius)
 
         order_regions = [
             Region(
-                id=r["id"],
-                center=Position(x=r["cx"], y=r["cy"]),
-                radius=r["radius"],
-                member_ids=r["members"],
-                total_internal_distance=r["internal_dist"],
+                id=r["id"], center=Position(x=r["cx"], y=r["cy"]),
+                radius=r["radius"], member_ids=r["members"],
+                total_internal_distance=r["internal_dist"], region_type="order",
             )
-            for r in order_region_data
+            for r in or_data
         ]
         shop_regions = [
             Region(
-                id=r["id"],
-                center=Position(x=r["cx"], y=r["cy"]),
-                radius=r["radius"],
-                member_ids=r["members"],
-                total_internal_distance=r["internal_dist"],
+                id=r["id"], center=Position(x=r["cx"], y=r["cy"]),
+                radius=r["radius"], member_ids=r["members"],
+                total_internal_distance=r["internal_dist"], region_type="shop",
             )
-            for r in shop_region_data
+            for r in sr_data
         ]
 
         self._state = {
@@ -283,13 +257,18 @@ class DeliveryEnv:
             "radius": radius,
             "step_rewards": [],
             "assignments": {},
+            "city": city,
+            "or_data": or_data,
+            "sr_data": sr_data,
+            "o_ents": o_ents,
+            "s_ents": s_ents,
         }
 
         return self._build_obs()
 
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
     # step()
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
 
     def step(
         self, action: DeliveryAction
@@ -297,18 +276,16 @@ class DeliveryEnv:
         """Execute one delivery step (one drill)."""
         s = self._state
         s["current_step"] += 1
-
-        assignments = action.assignments  # rider_id -> {shop_id, order_ids}
+        assignments = action.assignments
         s["assignments"] = assignments
 
-        # ---- Process deliveries ----
         newly_delivered: List[str] = []
         riders_used = 0
-        riders_idle = 0
+        idle_riders = 0
 
-        for rider_id, assignment in assignments.items():
-            shop_id = assignment.get("shop_id")
-            order_ids = assignment.get("order_ids", [])
+        for rid, asgn in assignments.items():
+            shop_id = asgn.get("shop_id")
+            order_ids = asgn.get("order_ids", [])
             if shop_id and order_ids:
                 riders_used += 1
                 for oid in order_ids:
@@ -318,91 +295,100 @@ class DeliveryEnv:
                         s["delivered_orders"].append(oid)
             else:
                 if s["undelivered_orders"]:
-                    riders_idle += 1
+                    idle_riders += 1
 
         all_done = len(s["undelivered_orders"]) == 0
 
-        # ---- Compute step reward ----
-        reward_breakdown: Dict[str, float] = {
-            "delivery_reward": len(newly_delivered) * 0.30,
-            "efficiency_bonus": riders_used * 0.10,
-            "idle_penalty": -riders_idle * 0.10,
+        # Compute step reward
+        bd: Dict[str, float] = {
+            "delivery": len(newly_delivered) * 0.30,
+            "efficiency": riders_used * 0.10,
+            "idle_penalty": -idle_riders * 0.10,
             "undelivered_penalty": -len(s["undelivered_orders"]) * 0.20,
         }
+        if all_done and s["current_drill"] == 1:
+            bd["single_drill_bonus"] = 0.20
+        if s["current_drill"] > 1:
+            bd["extra_drill_penalty"] = -(s["current_drill"] - 1) * 0.05
 
-        if all_done:
-            if s["current_drill"] == 1:
-                reward_breakdown["single_drill_bonus"] = 0.20
-            reward_breakdown["extra_drill_penalty"] = -(s["current_drill"] - 1) * 0.05
-
-        step_reward_value = sum(reward_breakdown.values())
-        step_reward_value = max(-1.0, min(1.0, step_reward_value))
-        s["step_rewards"].append(step_reward_value)
+        reward_val = max(-1.0, min(1.0, sum(bd.values())))
+        s["step_rewards"].append(reward_val)
 
         n_total = len(s["orders"])
         n_delivered = len(s["delivered_orders"])
         riders_saved = s["n_riders"] - riders_used
 
-        # ---- Episode score ----
         episode_score = 0.0
-        if all_done or not s["undelivered_orders"] or s["current_drill"] >= 10:
-            episode_score = (
-                (n_delivered / max(n_total, 1)) * 0.6
-                + (max(0, riders_saved) / max(s["n_riders"], 1)) * 0.2
-                + (1.0 / max(s["current_drill"], 1)) * 0.2
-            )
-            episode_score = min(1.0, max(0.0, episode_score))
+        if all_done or not s["undelivered_orders"]:
+            episode_score = min(1.0, max(0.0,
+                (n_delivered / max(n_total, 1)) * 0.60
+                + (max(0, riders_saved) / max(s["n_riders"], 1)) * 0.20
+                + (1.0 / max(s["current_drill"], 1)) * 0.20
+            ))
 
         accuracy = (n_delivered / max(n_total, 1)) * 100.0
         s["episode_score"] = episode_score
         s["accuracy"] = accuracy
 
-        # ---- If not done and progress made, prepare next drill ----
-        if not all_done and newly_delivered:
+        progress_made = len(newly_delivered) > 0
+        done = all_done or (not progress_made) or s["current_drill"] >= 20
+
+        if not done and progress_made:
+            # DRILL LOGIC: delivered order positions → new rider positions
             s["current_drill"] += 1
-            # Delivered order positions become new rider starting points
             new_riders: List[RiderEntity] = []
             for oid in newly_delivered:
                 for o in s["orders"]:
                     if o.id == oid:
-                        new_riders.append(
-                            RiderEntity(
-                                id=f"rider_d{s['current_drill']}_{oid}",
-                                position=o.position,
-                                available=True,
-                            )
-                        )
-            # Keep only riders not yet assigned in the final assignments dict
-            used_rider_ids = set(assignments.keys())
-            existing_riders = [r for r in s["riders"] if r.id not in used_rider_ids]
-            s["riders"] = new_riders + existing_riders
+                        new_riders.append(RiderEntity(
+                            id=f"rider_from_{oid}",
+                            position=Position(x=o.position.x, y=o.position.y),
+                            available=True,
+                        ))
+            # Idle original riders remain available
+            assigned_rider_ids = set(assignments.keys())
+            idle_rider_objs = [
+                r for r in s["riders"]
+                if r.id not in assigned_rider_ids
+                or not assignments.get(r.id, {}).get("shop_id")
+            ]
+            s["riders"] = new_riders + idle_rider_objs
 
-            # Rebuild regions for remaining orders
+            # Rebuild regions for remaining undelivered orders only
             remaining_ids = set(s["undelivered_orders"])
-            remaining_orders = [o for o in s["orders"] if o.id in remaining_ids]
-            ord_data = build_circular_regions(
-                [{"id": o.id, "x": o.position.x, "y": o.position.y} for o in remaining_orders],
-                s["radius"],
-            )
+            rem_orders = [o for o in s["orders"] if o.id in remaining_ids]
+            rem_shop_ids = {o.shop_id for o in rem_orders if o.shop_id}
+            rem_shops = [sh for sh in s["shops"] if sh.id in rem_shop_ids]
+
+            o_ents = [{"id": o.id, "x": o.position.x, "y": o.position.y} for o in rem_orders]
+            s_ents = [{"id": sh.id, "x": sh.position.x, "y": sh.position.y} for sh in rem_shops]
+
+            or_data = build_circular_regions(o_ents, s["radius"])
+            sr_data = build_circular_regions(s_ents, s["radius"])
+
             s["order_regions"] = [
                 Region(
-                    id=r["id"],
-                    center=Position(x=r["cx"], y=r["cy"]),
-                    radius=r["radius"],
-                    member_ids=r["members"],
-                    total_internal_distance=r["internal_dist"],
+                    id=r["id"], center=Position(x=r["cx"], y=r["cy"]),
+                    radius=r["radius"], member_ids=r["members"],
+                    total_internal_distance=r["internal_dist"], region_type="order",
                 )
-                for r in ord_data
+                for r in or_data
             ]
-
-        done = all_done or (not newly_delivered) or s["current_drill"] > 10
+            s["shop_regions"] = [
+                Region(
+                    id=r["id"], center=Position(x=r["cx"], y=r["cy"]),
+                    radius=r["radius"], member_ids=r["members"],
+                    total_internal_distance=r["internal_dist"], region_type="shop",
+                )
+                for r in sr_data
+            ]
 
         if done:
             self._post_episode_learning()
 
         reward = StepReward(
-            value=step_reward_value,
-            breakdown=reward_breakdown,
+            value=reward_val,
+            breakdown=bd,
             episode_score=episode_score,
             accuracy=accuracy,
             orders_delivered=n_delivered,
@@ -411,7 +397,6 @@ class DeliveryEnv:
             riders_used=riders_used,
             riders_saved=riders_saved,
         )
-
         info = {
             "difficulty": s["difficulty"],
             "absolute_riders": s["absolute_riders"],
@@ -421,12 +406,11 @@ class DeliveryEnv:
 
         return self._build_obs(), reward, done, info
 
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
     # state()
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
 
     def state(self) -> dict:
-        """Return current state summary as a plain dict."""
         s = self._state
         return {
             "difficulty": s.get("difficulty", "unknown"),
@@ -441,11 +425,40 @@ class DeliveryEnv:
             "episode_score": s.get("episode_score", 0.0),
             "accuracy": s.get("accuracy", 0.0),
             "radius_used": s.get("radius", 1.0),
+            "city": s.get("city", "Indore"),
         }
 
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
+    # compute_action_from_state() — greedy, used by inference.py + app.py
+    # ------------------------------------------------------------------
+
+    def compute_action_from_state(self) -> dict:
+        """Greedy dispatch: assign available riders to shops with pending orders."""
+        s = self._state
+        shops_data = []
+        for sh in s["shops"]:
+            pending = [oid for oid in sh.order_ids if oid in s["undelivered_orders"]]
+            if pending:
+                shops_data.append({
+                    "id": sh.id,
+                    "x": sh.position.x,
+                    "y": sh.position.y,
+                    "order_ids": pending,
+                })
+        riders_data = [
+            {
+                "id": r.id,
+                "x": r.position.x,
+                "y": r.position.y,
+                "available": r.available,
+            }
+            for r in s["riders"]
+        ]
+        return assign_riders_to_shops(shops_data, riders_data)
+
+    # ------------------------------------------------------------------
     # Internal helpers
-    # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------
 
     def _build_obs(self) -> DeliveryObservation:
         s = self._state
@@ -464,51 +477,54 @@ class DeliveryEnv:
             absolute_riders=s["absolute_riders"],
             episode_score=s["episode_score"],
             accuracy=s["accuracy"],
+            city=s.get("city", "Indore"),
         )
 
     def _post_episode_learning(self) -> None:
-        """Call LLM to potentially adjust difficulty thresholds. Never crashes."""
+        """LLM-driven adaptive difficulty adjustment. Never crashes."""
         s = self._state
         t = self.memory["difficulty_thresholds"]
-
-        prompt = (
-            f"Episode summary: difficulty={s['difficulty']}, "
-            f"orders={s['n_orders']}, shops={s['n_shops']}, "
-            f"riders_input={s['n_riders']}, absolute_riders={s['absolute_riders']}, "
-            f"orders_delivered={len(s['delivered_orders'])}/{s['n_orders']}, "
-            f"drills={s['current_drill']}, score={s['episode_score']:.3f}. "
-            f"Current thresholds: easy>={t['easy_min_ratio']}, "
-            f"medium>={t['medium_min_ratio']}, hard>={t['hard_min_ratio']}. "
-            f"Should difficulty thresholds be adjusted? "
-            f'Respond ONLY in JSON: {{"adjust": true/false, '
-            f'"easy_min_ratio": float, "medium_min_ratio": float, '
-            f'"hard_min_ratio": float, "reasoning": "string"}}'
-        )
-
-        try:
-            response = self._get_client().chat.completions.create(
-                model=self.model_name,
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=200,
-            )
-            text = response.choices[0].message.content.strip()
-            text = text.replace("```json", "").replace("```", "").strip()
-            data = json.loads(text)
-            if data.get("adjust"):
-                self.memory["difficulty_thresholds"]["easy_min_ratio"] = float(
-                    data["easy_min_ratio"]
+        client = self._get_client()
+        if client:
+            try:
+                prompt = (
+                    f"Episode: difficulty={s['difficulty']}, orders={s['n_orders']}, "
+                    f"riders={s['n_riders']}, absolute={s['absolute_riders']}, "
+                    f"delivered={len(s['delivered_orders'])}/{s['n_orders']}, "
+                    f"drills={s['current_drill']}, score={s['episode_score']:.3f}. "
+                    f"Thresholds: easy>={t['easy_min_ratio']}, "
+                    f"medium>={t['medium_min_ratio']}, hard>={t['hard_min_ratio']}. "
+                    f"Should thresholds adjust? Score>0.85 in easy=too easy, adjust harder. "
+                    f"Score<0.15=too hard, adjust easier. "
+                    f'Respond ONLY JSON: {{"adjust":bool,"easy_min_ratio":float,'
+                    f'"medium_min_ratio":float,"hard_min_ratio":float,"reasoning":"str"}}'
                 )
-                self.memory["difficulty_thresholds"]["medium_min_ratio"] = float(
-                    data["medium_min_ratio"]
+                resp = client.chat.completions.create(
+                    model=self.model_name,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=200,
                 )
-                self.memory["difficulty_thresholds"]["hard_min_ratio"] = float(
-                    data["hard_min_ratio"]
+                text = (
+                    resp.choices[0].message.content.strip()
+                    .replace("```json", "").replace("```", "").strip()
                 )
-        except Exception:
-            pass  # Never crash on LLM failure
+                data = json.loads(text)
+                if data.get("adjust"):
+                    self.memory["difficulty_thresholds"]["easy_min_ratio"] = float(
+                        data["easy_min_ratio"]
+                    )
+                    self.memory["difficulty_thresholds"]["medium_min_ratio"] = float(
+                        data["medium_min_ratio"]
+                    )
+                    self.memory["difficulty_thresholds"]["hard_min_ratio"] = float(
+                        data["hard_min_ratio"]
+                    )
+            except Exception:
+                pass  # Never crash on LLM failure
 
-        ep_data = {
+        ep = {
             "difficulty": s["difficulty"],
+            "city": s.get("city", "Indore"),
             "n_orders": s["n_orders"],
             "n_riders": s["n_riders"],
             "absolute_riders": s["absolute_riders"],
@@ -517,11 +533,10 @@ class DeliveryEnv:
             "score": s["episode_score"],
             "accuracy": s["accuracy"],
         }
-        self.memory["episodes"].append(ep_data)
+        self.memory["episodes"].append(ep)
         self.memory["total_episodes"] += 1
-        total = self.memory["total_episodes"]
-        prev_avg = self.memory["avg_accuracy"]
+        n = self.memory["total_episodes"]
         self.memory["avg_accuracy"] = (
-            prev_avg * (total - 1) + s["accuracy"]
-        ) / total
-        self._save_memory()
+            (self.memory["avg_accuracy"] * (n - 1)) + s["accuracy"]
+        ) / n
+        save_memory(self.memory)
