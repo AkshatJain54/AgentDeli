@@ -1,40 +1,4 @@
-# Jinja2 monkey-patch -- fixes unhashable dict bug in Gradio 4.x
-import weakref
 
-def _patch_jinja2():
-    try:
-        from jinja2.environment import Environment
-        _orig = Environment._load_template
-
-        def _safe_load_template(self, name, globals=None):
-            try:
-                return _orig(self, name, globals)
-            except TypeError:
-                cache_key = (weakref.ref(self), name)
-                if self.cache is not None:
-                    try:
-                        t = self.cache.get(cache_key)
-                        if t is not None:
-                            return t
-                    except Exception:
-                        pass
-                try:
-                    merged = self.make_globals(globals or {})
-                except Exception:
-                    merged = globals or {}
-                template = self.loader.load(self, name, merged)
-                if self.cache is not None:
-                    try:
-                        self.cache[cache_key] = template
-                    except Exception:
-                        pass
-                return template
-
-        Environment._load_template = _safe_load_template
-    except Exception:
-        pass
-
-_patch_jinja2()
 
 # ---- standard imports ----
 import os
