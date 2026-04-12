@@ -6,38 +6,34 @@ import random
 import json
 import os
 
-MEMORY_FILE = os.path.join(os.path.dirname(__file__), "..", "agent_memory.json")
+AGENT_MEMORY = {
+    "total_runs": 0,
+    "difficulty_history": {
+        "easy":       {"runs": [], "avg_score": 0.0, "threshold_pct": 1.0},
+        "medium":     {"runs": [], "avg_score": 0.0, "threshold_range": [0.45, 0.99]},
+        "hard":       {"runs": [], "avg_score": 0.0, "threshold_range": [0.20, 0.45]},
+        "super_hard": {"runs": [], "avg_score": 0.0, "threshold_pct": 0.20}
+    },
+    "region_success_rate": 0.0,
+    "avg_absolute_riders_accuracy": 0.0,
+    "learning_rate": 0.05,
+    "reward_history": [],
+    "regression_count": 0,
+    "improvement_count": 0,
+    "last_10_scores": [],
+    "strategy": "normal"
+}
 
-def load_memory():
+try:
+    with open("/app/agent_memory.json", "r") as f:
+        loaded = json.load(f)
+        AGENT_MEMORY.update(loaded)
+except Exception:
     try:
-        if os.path.exists(MEMORY_FILE):
-            with open(MEMORY_FILE, 'r') as f:
-                return json.load(f)
-    except Exception:
-        pass
-    return {
-        "total_runs": 0,
-        "difficulty_history": {
-            "easy": {"runs": [], "avg_score": 0, "threshold_pct": 1.0},
-            "medium": {"runs": [], "avg_score": 0, "threshold_range": [0.45, 0.99]},
-            "hard": {"runs": [], "avg_score": 0, "threshold_range": [0.20, 0.45]},
-            "super_hard": {"runs": [], "avg_score": 0, "threshold_pct": 0.20}
-        },
-        "region_success_rate": 0.0,
-        "avg_absolute_riders_accuracy": 0.0,
-        "learning_rate": 0.05,
-        "reward_history": [],
-        "successful_region_deliveries": 0,
-        "total_regions_formed": 0,
-        "last_run_regression": False
-    }
-
-AGENT_MEMORY = load_memory()
-
-def save_memory():
-    try:
-        with open(MEMORY_FILE, 'w') as f:
-            json.dump(AGENT_MEMORY, f, indent=2)
+        MEMORY_FILE = os.path.join(os.path.dirname(__file__), "..", "agent_memory.json")
+        with open(MEMORY_FILE, "r") as f:
+            loaded = json.load(f)
+            AGENT_MEMORY.update(loaded)
     except Exception:
         pass
 
@@ -268,27 +264,84 @@ def build_all_regions(order_positions, shop_positions, radius, o2s_map):
     
     return edges, order_regions, solo_orders, shop_regions, solo_shops, ord_conflicts + shp_conflicts
 
-def compute_absolute_riders(order_positions, shop_positions, o2s_map, radius=1.0):
+def compute_absolute_riders(orders_xy, shops_xy, o2s_map=None, radius=1.0):
     try:
-        edges, _, _, _, _, _ = build_all_regions(order_positions, shop_positions, radius=1.0, o2s_map=o2s_map)
-        return max(1, len(edges))
+        n_orders = len(orders_xy)
+        n_shops = len(shops_xy)
+        
+        # 1. Build order regions
+        order_regions = []
+        assigned_orders = set()
+        for i in range(n_orders):
+            if i in assigned_orders: continue
+            region = [i]
+            for j in range(i+1, n_orders):
+                if j not in assigned_orders and euclidean_km(orders_xy[i], orders_xy[j]) <= radius:
+                    region.append(j)
+            if len(region) >= 2:
+                order_regions.append({"members": region})
+                assigned_orders.update(region)
+        solo_orders = [i for i in range(n_orders) if i not in assigned_orders]
+        
+        # 2. Build shop regions
+        shop_regions = []
+        assigned_shops = set()
+        for i in range(n_shops):
+            if i in assigned_shops: continue
+            region = [i]
+            for j in range(i+1, n_shops):
+                if j not in assigned_shops and euclidean_km(shops_xy[i], shops_xy[j]) <= radius:
+                    region.append(j)
+            if len(region) >= 2:
+                shop_regions.append({"members": region})
+                assigned_shops.update(region)
+        solo_shops = [i for i in range(n_shops) if i not in assigned_shops]
+        
+        # 3. Count riders
+        abs_riders = 0
+        o_reg_map = {}
+        for idx, r in enumerate(order_regions):
+            for o in r["members"]: o_reg_map[o] = idx
+            
+        s_reg_map = {}
+        for idx, r in enumerate(shop_regions):
+            for s in r["members"]: s_reg_map[s] = idx
+            
+        sr_to_or = set()
+        
+        if o2s_map is not None:
+            for o, s in o2s_map.items():
+                if s in s_reg_map:
+                    if o in o_reg_map:
+                        sr_to_or.add((s_reg_map[s], o_reg_map[o]))
+                    else:
+                        abs_riders += 1
+                else:
+                    abs_riders += 1
+
+            abs_riders += len(sr_to_or)
+        else:
+            abs_riders = len(order_regions) + len(solo_orders)
+            
+        return max(1, abs_riders), order_regions, shop_regions, solo_orders, solo_shops
     except Exception as e:
-        import traceback
-        print("Fallback compute_abs:", traceback.format_exc())
-        return max(1, len(order_positions))
+        return 1, [], [], [], []
 
 def decide_difficulty(n_riders, absolute_riders):
-    if absolute_riders <= 0: return "easy", 1.0
-    ratio = n_riders / absolute_riders
-    dh = AGENT_MEMORY["difficulty_history"]
-    e_th = dh["easy"].get("threshold_pct", 1.0)
-    m_low, m_high = dh["medium"].get("threshold_range", [0.45, 0.99])
-    h_low, h_high = dh["hard"].get("threshold_range", [0.20, 0.45])
-    
-    if ratio >= e_th: return "easy", 1.0
-    elif ratio >= m_low: return "medium", 1.5
-    elif ratio >= h_low: return "hard", 2.0
-    else: return "super_hard", 2.5
+    try:
+        if absolute_riders <= 0: return ("easy", 1.0)
+        ratio = n_riders / absolute_riders
+        dh = AGENT_MEMORY.get("difficulty_history", {})
+        e_th = dh.get("easy", {}).get("threshold_pct", 1.0)
+        m_low, m_high = dh.get("medium", {}).get("threshold_range", [0.45, 0.99])
+        h_low, h_high = dh.get("hard", {}).get("threshold_range", [0.20, 0.45])
+        
+        if ratio >= e_th: return ("easy", 1.0)
+        elif ratio >= m_low: return ("medium", 1.5)
+        elif ratio >= h_low: return ("hard", 2.0)
+        else: return ("super_hard", 2.5)
+    except Exception:
+        return ("easy", 1.0)
 
 def run_delivery_drill(order_positions, shop_positions, rider_positions, radius, o2s_map, drill_num):
     try:
@@ -345,6 +398,13 @@ def run_delivery_drill(order_positions, shop_positions, rider_positions, radius,
             add_reward(0.1)
             
         succ_reg = sum(1 for r in order_regions if set(r["members"]).issubset(set(delivered)))
+        
+        # Check defaults to prevent KeyError if missing
+        if "successful_region_deliveries" not in AGENT_MEMORY:
+            AGENT_MEMORY["successful_region_deliveries"] = 0
+        if "total_regions_formed" not in AGENT_MEMORY:
+            AGENT_MEMORY["total_regions_formed"] = 0
+            
         AGENT_MEMORY["successful_region_deliveries"] += succ_reg
         AGENT_MEMORY["total_regions_formed"] += len(order_regions)
         if AGENT_MEMORY["total_regions_formed"] > 0:
@@ -354,47 +414,56 @@ def run_delivery_drill(order_positions, shop_positions, rider_positions, radius,
     except Exception as e:
         return [], list(range(len(order_positions))), {}, list(range(len(rider_positions))), [], [], REWARD_LOG["accumulated"]
 
-def update_learning(difficulty, episode_score, raw_reward, normalized_reward):
-    AGENT_MEMORY["total_runs"] += 1
-    dh = AGENT_MEMORY["difficulty_history"][difficulty]
-    if "runs" not in dh: dh["runs"] = []
-    dh["runs"].append(episode_score)
-    
-    if len(dh["runs"]) % 5 == 0:
-        avg_score = sum(dh["runs"][-5:]) / 5.0
-        dh["avg_score"] = avg_score
-        if difficulty == "easy":
-            if avg_score > 0.88: dh["threshold_pct"] = round(dh["threshold_pct"] + 0.05, 2)
-            elif avg_score < 0.60: dh["threshold_pct"] = round(dh["threshold_pct"] - 0.05, 2)
-        elif difficulty == "medium":
-            if avg_score > 0.85: 
-                dh["threshold_range"][0] = round(dh["threshold_range"][0] + 0.03, 2)
-                dh["threshold_range"][1] = round(dh["threshold_range"][1] - 0.03, 2)
-            elif avg_score < 0.50:
-                dh["threshold_range"][0] = round(dh["threshold_range"][0] - 0.03, 2)
-                dh["threshold_range"][1] = round(dh["threshold_range"][1] + 0.03, 2)
-        elif difficulty == "hard":
-            if avg_score > 0.85:
-                dh["threshold_range"][0] = round(dh["threshold_range"][0] + 0.03, 2)
-                dh["threshold_range"][1] = round(dh["threshold_range"][1] - 0.03, 2)
-            elif avg_score < 0.50:
-                dh["threshold_range"][0] = round(dh["threshold_range"][0] - 0.03, 2)
-                dh["threshold_range"][1] = round(dh["threshold_range"][1] + 0.03, 2)
-                
-    AGENT_MEMORY["reward_history"].append(episode_score)
-    if len(AGENT_MEMORY["reward_history"]) > 10:
-        AGENT_MEMORY["reward_history"].pop(0)
+def update_agent_memory(difficulty, score):
+    try:
+        AGENT_MEMORY["total_runs"] += 1
         
-    last_10 = AGENT_MEMORY["reward_history"]
-    avg_last_10 = sum(last_10) / len(last_10) if last_10 else 0.0
-    
-    improved = True
-    if len(last_10) > 1 and episode_score < avg_last_10:
-        AGENT_MEMORY["last_run_regression"] = True
-        improved = False
-    else:
-        AGENT_MEMORY["last_run_regression"] = False
+        if "last_10_scores" not in AGENT_MEMORY:
+            AGENT_MEMORY["last_10_scores"] = []
+        AGENT_MEMORY["last_10_scores"].append(score)
+        if len(AGENT_MEMORY["last_10_scores"]) > 10:
+            AGENT_MEMORY["last_10_scores"].pop(0)
         
-    save_memory()
-    
-    return improved, AGENT_MEMORY.get("region_success_rate", 0.0), avg_last_10
+        dh = AGENT_MEMORY["difficulty_history"][difficulty]
+        if "runs" not in dh: dh["runs"] = []
+        dh["runs"].append(score)
+        if len(dh["runs"]) > 20:
+            dh["runs"].pop(0)
+        dh["avg_score"] = sum(dh["runs"]) / len(dh["runs"])
+        
+        # Adaptive difficulty thresholds
+        if len(dh["runs"]) >= 5:
+            avg = dh["avg_score"]
+            if difficulty == "easy":
+                if avg > 0.88:
+                    dh["threshold_pct"] = min(1.3, dh["threshold_pct"] + 0.05)
+                elif avg < 0.60:
+                    dh["threshold_pct"] = max(0.8, dh["threshold_pct"] - 0.05)
+            elif difficulty == "medium":
+                lo, hi = dh["threshold_range"]
+                if avg > 0.85:
+                    dh["threshold_range"] = [min(lo+0.03, 0.70), min(hi+0.03, 0.99)]
+                elif avg < 0.50:
+                    dh["threshold_range"] = [max(lo-0.03, 0.10), max(hi-0.03, 0.60)]
+        
+        # Track improvement vs regression
+        if len(AGENT_MEMORY["last_10_scores"]) >= 2:
+            prev_avg = sum(AGENT_MEMORY["last_10_scores"][:-1]) / (len(AGENT_MEMORY["last_10_scores"]) - 1)
+            if score > prev_avg:
+                AGENT_MEMORY["improvement_count"] += 1
+            else:
+                AGENT_MEMORY["regression_count"] += 1
+        
+        # Save to file
+        try:
+            with open("/app/agent_memory.json", "w") as f:
+                json.dump(AGENT_MEMORY, f)
+        except Exception:
+            try:
+                MEMORY_FILE = os.path.join(os.path.dirname(__file__), "..", "agent_memory.json")
+                with open(MEMORY_FILE, "w") as f:
+                    json.dump(AGENT_MEMORY, f)
+            except Exception:
+                pass
+    except Exception:
+        pass

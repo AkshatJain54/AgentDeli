@@ -18,7 +18,7 @@ from delivery_env.generator import (
     decide_difficulty,
     run_delivery_drill,
     reset_rewards,
-    update_learning,
+    update_agent_memory,
     REWARD_LOG,
     AGENT_MEMORY
 )
@@ -49,7 +49,11 @@ RIDER_COLORS = [
     "#e17055", "#74b9ff", "#55efc4", "#fdcb6e", "#6c5ce7",
 ]
 
-EMPTY_DRILL_HTML = '<div style="background:#0d1117;height:400px;display:flex;align-items:center;justify-content:center;color:#555;font-size:16px;border-radius:8px;">No data for this drill</div>'
+def empty_drill_html(msg="No data for this drill"):
+    return (f'<div style="background:#0d1117;min-height:400px;'
+            f'display:flex;align-items:center;justify-content:center;'
+            f'color:#555;font-size:16px;border-radius:8px;">'
+            f'{msg}</div>')
 
 _map_state = {}
 
@@ -246,7 +250,10 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
 
         return get_map_html(m)
     except Exception as e:
-        return f'<div style="color:red; padding:20px;">Map render error: {str(e)}</div>'
+        return ('<div style="background:#0d1117;min-height:400px;display:flex;'
+                'align-items:center;justify-content:center;color:#ff4757;'
+                'font-size:14px;border-radius:8px;padding:20px;">'
+                f'Drill map error: {str(e)}</div>')
 
 # ---- Simulation Logic ----
 
@@ -325,7 +332,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
         riders_km = [latlon_to_km(lat, lon, center_lat, center_lon) for lat, lon in riders_gps]
 
         # Phase 1: absolute riders
-        abs_riders = compute_absolute_riders(orders_km, shops_km, o2s_map, radius=1.0)
+        abs_res = compute_absolute_riders(orders_km, shops_km, o2s_map, radius=1.0)
+        abs_riders = abs_res[0] if isinstance(abs_res, tuple) else abs_res
 
         # Phase 2: difficulty + radius
         difficulty, radius = decide_difficulty(n_riders, abs_riders)
@@ -341,14 +349,20 @@ def run_agent(city, n_orders, n_shops, n_riders):
         drill_num = 0
         total_dist_traveled = 0.0
         done = False
+        
+        or_regs = []
+        sr_regs = []
 
         while not done and drill_num < 10 and current_orders_km:
             drill_num += 1
             
             local_o2s_map = {local_idx: o2s_map[global_idx] for local_idx, global_idx in enumerate(current_orders_indices)}
             
-            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs, sr_regs, _ = \
+            delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs_drill, sr_regs_drill, _ = \
                 run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, local_o2s_map, drill_num)
+                
+            or_regs = or_regs_drill
+            sr_regs = sr_regs_drill
 
             # Map local -> global
             delivered_global = [current_orders_indices[i] for i in delivered_local]
@@ -401,7 +415,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         n_delivered = len(all_delivered_global)
         accuracy = round(n_delivered / max(n_orders, 1) * 100.0, 1)
-        riders_used = len(rider_asgn)
+        riders_used = len(rider_asgn) if drill_num == 1 else n_riders
+        riders_used = max(1, riders_used)
         riders_saved = max(0, n_riders - riders_used)
         
         # Scoring
@@ -418,9 +433,16 @@ def run_agent(city, n_orders, n_shops, n_riders):
             drill_factor * 0.15 + reward_component * 0.25, 4
         )
 
-        improved, region_success_rate, avg_last_10 = update_learning(
-            difficulty, episode_score, raw_reward, normalized_reward
-        )
+        update_agent_memory(difficulty, episode_score)
+        
+        last_10 = AGENT_MEMORY.get("last_10_scores", [])
+        avg_last_10 = sum(last_10) / len(last_10) if last_10 else 0.0
+        
+        if len(last_10) >= 2:
+            prev_avg = sum(last_10[:-1]) / (len(last_10) - 1)
+            learning_event = "IMPROVED" if episode_score > prev_avg else "REGRESSED"
+        else:
+            learning_event = "LEARNING"
 
         # Baseline comparison based on real coordinates
         city_diff_lat = CITY_DATA[city]["lat_range"][1] - CITY_DATA[city]["lat_range"][0]
@@ -438,28 +460,35 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["City", city],
             ["Orders Total", str(n_orders)],
             ["Orders Delivered", str(n_delivered)],
-            ["Accuracy", f"{accuracy}%"],
+            ["Accuracy", str(accuracy) + "%"],
             ["Riders Input", str(n_riders)],
             ["Riders Used", str(riders_used)],
             ["Riders Saved", str(riders_saved)],
             ["Absolute Min Riders Needed", str(abs_riders)],
-            ["Region Radius Used", f"{radius} km"],
+            ["Order Regions Formed", str(len(or_regs))],
+            ["Shop Regions Formed", str(len(sr_regs))],
+            ["Region Radius Used", str(radius) + " km"],
             ["Number of Drills", str(drill_num)],
-            ["Episode Score", str(episode_score)],
+            ["Reward Score", str(episode_score) + " / 1.0"],
             ["Total Reward Accumulated", str(round(raw_reward, 3))],
-            ["Normalized Reward Score", str(round(normalized_reward, 4))],
-            ["Agent Total Runs (session)", str(AGENT_MEMORY["total_runs"])],
-            ["Agent Avg Score (last 10)", str(round(avg_last_10, 4))],
-            ["Learning Event", "IMPROVEMENT" if improved else "REGRESSION"],
-            ["Region Success Rate", str(round(region_success_rate*100, 1)) + "%"],
+            ["", ""],
             ["--- SAVINGS ---", "---"],
             ["Fuel Saved (liters)", str(sav["fuel_L"])],
             ["CO2 Saved (kg)", str(sav["co2_kg"])],
             ["Cost Saved (INR)", str(sav["cost_INR"])],
+            ["Energy Saved (MJ)", str(sav["energy_MJ"])],
+            ["Orders per Active Rider", str(sav["orders_per_rider"])],
             ["Total Distance Traveled (km)", str(round(total_dist_traveled, 2))],
+            ["", ""],
+            ["--- AGENT LEARNING ---", "---"],
+            ["Agent Total Runs", str(AGENT_MEMORY.get("total_runs", 0))],
+            ["Agent Avg Score (last 10)", str(round(avg_last_10, 4))],
+            ["Learning Event", learning_event],
+            ["Region Success Rate", str(round(
+                AGENT_MEMORY.get("region_success_rate", 0)*100, 1)) + "%"],
         ]
 
-        html_out = (drill_htmls + [EMPTY_DRILL_HTML] * 5)[:5]
+        html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
         status = (f"Agent task complete in {drill_num} drill(s). Score: {episode_score} | "
                   f"Accuracy: {accuracy}% | Fuel Saved: {sav['fuel_L']}L")
 
@@ -472,9 +501,11 @@ def run_agent(city, n_orders, n_shops, n_riders):
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
+        err_df = pd.DataFrame([["Error", str(e)], ["Trace", tb[:300]]], columns=["Metric", "Value"])
         return (
-            pd.DataFrame([["Error", str(e)]], columns=["Metric", "Value"]),
-            f"<div>{str(e)}</div>", EMPTY_DRILL_HTML, EMPTY_DRILL_HTML, EMPTY_DRILL_HTML, EMPTY_DRILL_HTML, f"Error: {tb}"
+            err_df,
+            empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(),
+            f"Error: {str(e)}"
         )
 
 # ---- Gradio UI ----
