@@ -509,6 +509,6 @@ with gr.Blocks(title="AgentDeli") as demo:
         inputs=[city_radio, n_orders_input, n_shops_input, n_riders_input],
         outputs=[map_plot, status_box],
     )
-    
+
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860, show_error=True)
+    demo.launch(server_name="0.0.0.0", server_port=7860)
