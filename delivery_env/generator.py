@@ -238,60 +238,74 @@ def build_regions(orders_xy, shops_xy, radius_km, o2s):
         n_orders = len(orders_xy)
         n_shops = len(shops_xy)
         
-        order_cands = generate_candidates(orders_xy, radius_km)
+        # ---- SHOP REGIONS ----
         shop_cands = generate_candidates(shops_xy, radius_km)
-        
-        scored_cands = []
-        for c in order_cands:
-            shops_needed = [o2s[o] for o in c if o in o2s]
-            base_r = len(shops_needed)
-            actual_r = min_riders_to_cover(shops_needed, shop_cands)
-            savings = base_r - actual_r
-            dist = internal_dist(c, orders_xy)
-            scored_cands.append({
-                "type": "order", "members": c, "score": savings, "size": len(c), "dist": dist
-            })
-            
+        scored_shop_cands = []
         for c in shop_cands:
-            orders_served = [o for s in c for o, shp in o2s.items() if shp == s]
-            base_r = len(orders_served)
-            actual_r = min_riders_to_cover(orders_served, order_cands)
-            savings = base_r - actual_r
             dist = internal_dist(c, shops_xy)
-            scored_cands.append({
-                "type": "shop", "members": c, "score": savings, "size": len(c), "dist": dist
+            scored_shop_cands.append({
+                "members": c,
+                "score": len(c),
+                "size": len(c),
+                "dist": dist
             })
-            
-        scored_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
+        scored_shop_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
         
-        selected_o = []
         selected_s = []
-        covered_o = set()
         covered_s = set()
-        
-        for c in scored_cands:
+        for c in scored_shop_cands:
             mems = c["members"]
-            if c["type"] == "order":
-                if not any(m in covered_o for m in mems):
-                    selected_o.append(mems)
-                    covered_o.update(mems)
-            else:
-                if not any(m in covered_s for m in mems):
-                    selected_s.append(mems)
-                    covered_s.update(mems)
-                    
-        selected_o = cross_validate(selected_o, selected_s, o2s, orders_xy, radius_km)
-        
-        or_regions = format_regions(selected_o, orders_xy, radius_km)
+            if not any(m in covered_s for m in mems):
+                selected_s.append(mems)
+                covered_s.update(mems)
+                
         sr_regions = format_regions(selected_s, shops_xy, radius_km)
         
-        covered_o_final = set()
-        for r in or_regions: covered_o_final.update(r["members"])
-        solo_orders = [i for i in range(n_orders) if i not in covered_o_final]
+        s2sr = {}
+        for idx, sr in enumerate(sr_regions):
+            for s in sr["members"]:
+                s2sr[s] = idx
+
+        # ---- ORDER REGIONS ----
+        order_cands = generate_candidates(orders_xy, radius_km)
+        scored_order_cands = []
+        for c in order_cands:
+            source_shops = [o2s.get(o) for o in c if o in o2s]
+            
+            distinct_sources = set()
+            for s in source_shops:
+                if s in s2sr:
+                    distinct_sources.add(f"sr_{s2sr[s]}")
+                else:
+                    distinct_sources.add(f"solo_{s}")
+                    
+            if len(distinct_sources) == 1 and list(distinct_sources)[0].startswith("sr_"):
+                score = len(c) - 1
+            else:
+                score = len(c) - len(distinct_sources)
+                
+            dist = internal_dist(c, orders_xy)
+            scored_order_cands.append({
+                "members": c,
+                "score": score,
+                "size": len(c),
+                "dist": dist
+            })
+            
+        scored_order_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
         
-        covered_s_final = set()
-        for r in sr_regions: covered_s_final.update(r["members"])
-        solo_shops = [i for i in range(n_shops) if i not in covered_s_final]
+        covered_o = set()
+        selected_order_regions = []
+        for c_dict in scored_order_cands:
+            c = c_dict["members"]
+            if not any(m in covered_o for m in c):
+                selected_order_regions.append(c)
+                covered_o.update(c)
+                
+        or_regions = format_regions(selected_order_regions, orders_xy, radius_km)
+        
+        solo_orders = [i for i in range(n_orders) if i not in covered_o]
+        solo_shops = [i for i in range(n_shops) if i not in covered_s]
         
         return or_regions, sr_regions, solo_orders, solo_shops
     except Exception:
