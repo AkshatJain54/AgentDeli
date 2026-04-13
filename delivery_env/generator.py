@@ -4,6 +4,8 @@ import os
 import json
 from collections import Counter
 
+_reward_log = []
+
 AGENT_MEMORY_FILE = "agent_memory.json"
 
 AGENT_MEMORY = {
@@ -49,6 +51,14 @@ def save_agent_memory():
 
 # Initialize memory on module load
 load_agent_memory()
+
+def reset_rewards():
+    """Reset the reward log for a new episode."""
+    global _reward_log
+    try:
+        _reward_log = []
+    except Exception:
+        pass
 
 def get_city_km_bounds(city):
     bounds = {
@@ -424,6 +434,8 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         episode_score = round(delivery_score + efficiency_score + drill_fact + reward_comp, 4)
         
         context["latest_score"] = episode_score
+
+        _reward_log.append(raw_reward)
         
         orders_in_regions = sum(len(reg["members"]) for reg in final_or)
         if orders_in_regions > 0:
