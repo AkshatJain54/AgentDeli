@@ -43,8 +43,9 @@ _DEFAULT_MEMORY = {
     "radius_tolerance": 1.0,
     "improvement_count": 0,
     "regression_count": 0,
-    # Extended schema for AI learning (Section 7)
-    "episodes": [],          # list of episode dicts for pattern learning
+    # Extended schema for AI learning (Section 6/7 of spec)
+    "runs": [],          # list of run dicts for pattern learning (spec Part 6)
+    "episodes": [],      # legacy alias kept for compatibility
     "total_episodes": 0,
 }
 
@@ -54,6 +55,7 @@ AGENT_MEMORY["difficulty_history"] = {
     k: dict(v) for k, v in _DEFAULT_MEMORY["difficulty_history"].items()
 }
 AGENT_MEMORY["last_10_scores"] = []
+AGENT_MEMORY["runs"] = []
 AGENT_MEMORY["episodes"] = []
 
 try:
@@ -69,6 +71,11 @@ try:
                         AGENT_MEMORY["difficulty_history"][_dk] = _dv
             else:
                 AGENT_MEMORY[_k] = _v
+        # Ensure "runs" list exists (new schema field)
+        if "runs" not in AGENT_MEMORY:
+            AGENT_MEMORY["runs"] = []
+        if "episodes" not in AGENT_MEMORY:
+            AGENT_MEMORY["episodes"] = []
 except Exception:
     pass  # First run — use defaults
 
@@ -142,9 +149,14 @@ def euclidean_km(p1: tuple, p2: tuple) -> float:
         return 1e-9
 
 
-def assign_shops_to_orders(n_orders: int, n_shops: int) -> dict:
+def assign_shops_to_orders(n_orders: int, n_shops: int,
+                            orders_xy: list = None,
+                            shops_xy: list = None) -> dict:
     """
     Assign orders to shops such that every shop has at least 1 order.
+    Uses geographic proximity when orders_xy and shops_xy are provided:
+    nearby orders are assigned to nearby shops, so that shops in the same
+    SRs tend to serve orders in the same ORs (reduces connection count).
     Returns dict: shop_idx → [order_idx, ...].
     """
     try:
@@ -154,16 +166,31 @@ def assign_shops_to_orders(n_orders: int, n_shops: int) -> dict:
             return {i: [] for i in range(n_shops)}
 
         stoo = {i: [] for i in range(n_shops)}
-        orders = list(range(n_orders))
-        random.shuffle(orders)
 
-        # Guarantee each shop gets at least 1 order (up to n_shops shops)
-        for i in range(min(n_orders, n_shops)):
-            stoo[i].append(orders[i])
+        if orders_xy and shops_xy and len(orders_xy) == n_orders and len(shops_xy) == n_shops:
+            # Geographic assignment: each order → nearest shop
+            for o in range(n_orders):
+                nearest_shop = min(range(n_shops),
+                                   key=lambda s: euclidean_km(orders_xy[o], shops_xy[s]))
+                stoo[nearest_shop].append(o)
 
-        # Distribute remaining orders randomly
-        for o in orders[min(n_orders, n_shops):]:
-            stoo[random.randint(0, n_shops - 1)].append(o)
+            # Ensure every shop has at least 1 order (steal from busiest shops)
+            empty_shops = [s for s in range(n_shops) if not stoo[s]]
+            for s in empty_shops:
+                # Find the shop with the most orders to steal from
+                donor = max(range(n_shops), key=lambda x: len(stoo[x]))
+                if len(stoo[donor]) > 1:
+                    stolen = stoo[donor].pop()
+                    stoo[s].append(stolen)
+                # If only 1 order per shop everywhere, can't steal — skip
+        else:
+            # Fallback: random assignment guaranteeing each shop gets at least 1 order
+            orders = list(range(n_orders))
+            random.shuffle(orders)
+            for i in range(min(n_orders, n_shops)):
+                stoo[i].append(orders[i])
+            for o in orders[min(n_orders, n_shops):]:
+                stoo[random.randint(0, n_shops - 1)].append(o)
 
         return stoo
     except Exception:
@@ -186,7 +213,7 @@ def _circle_centers_through_two_points(p1: tuple, p2: tuple, r: float) -> list:
         dy = p2[1] - p1[1]
         d = math.sqrt(dx * dx + dy * dy)
         if d < 1e-12 or d > 2 * r + 1e-9:
-            return [(  (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2  )]
+            return [((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2)]
 
         # midpoint
         mx, my = (p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0
@@ -204,7 +231,7 @@ def _circle_centers_through_two_points(p1: tuple, p2: tuple, r: float) -> list:
 
 
 def build_circular_regions(points_xy: list, radius: float,
-                           min_members: int = 2) -> list:
+                            min_members: int = 2) -> list:
     """
     Build all maximal candidate regions for the given set of km-space points.
 
@@ -216,16 +243,13 @@ def build_circular_regions(points_xy: list, radius: float,
 
     Returns list of candidate dicts:
         {cx, cy, radius, members: [idx,...], pairwise_dist: float}
-
-    The radius_tolerance from AGENT_MEMORY is applied as a small bias.
     """
     try:
         n = len(points_xy)
         if n < min_members:
             return []
 
-        tol = float(AGENT_MEMORY.get("radius_tolerance", 1.0))
-        r = radius * tol
+        r = float(radius)   # use radius exactly as passed — NO tolerance scaling
 
         seen: set = set()
         candidates: list = []
@@ -262,7 +286,7 @@ def build_circular_regions(points_xy: list, radius: float,
                 candidates.append({
                     "cx": c_x,
                     "cy": c_y,
-                    "radius": radius,   # store original (non-toleranced) radius
+                    "radius": radius,   # store original radius
                     "members": sorted(members),
                     "pairwise_dist": p_sum,
                     "has_match": False,
@@ -354,7 +378,8 @@ def _memory_bonus_for_candidate(cand: dict, city: str, n_orders: int,
     """
     try:
         bonus = 0.0
-        episodes = AGENT_MEMORY.get("episodes", [])
+        # Check both "runs" (new schema) and "episodes" (legacy) for compatibility
+        episodes = AGENT_MEMORY.get("runs", []) or AGENT_MEMORY.get("episodes", [])
         for ep in episodes[-20:]:  # only recent 20
             if ep.get("city") != city:
                 continue
@@ -364,15 +389,41 @@ def _memory_bonus_for_candidate(cand: dict, city: str, n_orders: int,
             if (abs(past_n - n_orders) / max(n_orders, 1) > 0.10 or
                     abs(past_r - n_riders) / max(n_riders, 1) > 0.10):
                 continue
-            past_reward = ep.get("reward", 0.0)
+            past_reward = ep.get("reward", ep.get("score", 0.0))
             bonus = max(bonus, 0.1 * past_reward)
         return bonus
     except Exception:
         return 0.0
 
 
+def _find_similar_run(city: str, n_orders: int, n_riders: int) -> Optional[dict]:
+    """
+    Return the best past run with similar parameters (±10%) if any, else None.
+    Used for RECALL vs LEARNING decision in Part 6.
+    """
+    try:
+        runs = AGENT_MEMORY.get("runs", []) or AGENT_MEMORY.get("episodes", [])
+        best = None
+        best_reward = -1.0
+        for ep in runs:
+            if ep.get("city") != city:
+                continue
+            past_n = ep.get("n_orders", 0)
+            past_r = ep.get("n_riders", 0)
+            if (abs(past_n - n_orders) / max(n_orders, 1) > 0.10 or
+                    abs(past_r - n_riders) / max(n_riders, 1) > 0.10):
+                continue
+            r = ep.get("reward", ep.get("score", 0.0))
+            if r > best_reward:
+                best_reward = r
+                best = ep
+        return best
+    except Exception:
+        return None
+
+
 # ═════════════════════════════════════════════════════════════════════════════
-# SECTION 4 — ABSOLUTE RIDERS CALCULATION
+# SECTION 3 — CORRECT CONNECTION COUNTING (THE BUG FIX)
 # ═════════════════════════════════════════════════════════════════════════════
 
 def _count_connections(final_or: list, final_sr: list,
@@ -382,59 +433,73 @@ def _count_connections(final_or: list, final_sr: list,
     """
     Count the minimum number of rider connections (= absolute riders).
 
-    Rules (Section 3 & 4):
-    • Shop region → order region  : 1 connection per unique OR destination
-    • Shop region → solo order    : 1 connection per solo order
-    • Solo shop   → order region  : 1 connection per unique OR destination
-    • Solo shop   → solo order    : 1 connection per solo order
-    • Same shop serves multiple orders in the same OR → still 1 connection
+    Rules (Section 3 of spec — FIXED implementation):
+    • Shop region → order region  : 1 connection per UNIQUE OR destination
+    • Shop region → solo order    : 1 connection per UNIQUE solo order address
+    • Solo shop   → order region  : 1 connection per UNIQUE OR destination
+    • Solo shop   → solo order    : 1 connection per UNIQUE solo order address
+
+    KEY: We track unique (source_group → dest_group) pairs using sets.
+    - All shops in SR-1 delivering to OR-5 → OR-5 added ONCE = 1 connection
+    - Same shop serving 5 orders all in OR-7 → OR-7 added ONCE = 1 connection
+    - Solo order means the ORDER INDEX represents the unique address
     """
     connections = 0
 
-    # --- Shop regions ---
-    for sr in final_sr:
-        # All orders served by any shop in this shop region
-        orders_served = []
+    # ── Shop regions ──────────────────────────────────────────────────────────
+    for sr_idx, sr in enumerate(final_sr):
+        # Collect ALL orders served by ANY shop in this shop region
+        orders_for_sr = []
         for s in sr["members"]:
-            orders_served.extend(shop_to_orders.get(s, []))
+            orders_for_sr.extend(shop_to_orders.get(s, []))
 
-        # Group by destination: OR index (>= 0) or solo (-1 per order)
-        dest_or_indices: set = set()
-        solo_count = 0
-        for o in orders_served:
+        # Group by destination using SETS for deduplication
+        # Key insight: all shops in this SR count as ONE source
+        or_destinations: set = set()       # unique OR indices this SR delivers to
+        solo_order_destinations: set = set()  # unique solo order indices
+
+        for o in orders_for_sr:
             or_idx = order_to_or_idx.get(o, -1)
             if or_idx >= 0:
-                dest_or_indices.add(or_idx)
+                or_destinations.add(or_idx)   # add REGION index, not individual order
             else:
-                solo_count += 1  # each solo order needs its own rider
+                solo_order_destinations.add(o)  # add ORDER INDEX (unique address)
 
-        connections += len(dest_or_indices) + solo_count
+        connections += len(or_destinations) + len(solo_order_destinations)
 
-    # --- Solo shops ---
+    # ── Solo shops ────────────────────────────────────────────────────────────
     for s in solo_shops:
-        orders_served = shop_to_orders.get(s, [])
+        orders_for_ss = shop_to_orders.get(s, [])
 
-        # Same consolidation: per OR destination 1 connection; per solo 1 each
-        dest_or_indices: set = set()
-        solo_count = 0
-        for o in orders_served:
+        or_destinations: set = set()
+        solo_order_destinations: set = set()
+
+        for o in orders_for_ss:
             or_idx = order_to_or_idx.get(o, -1)
             if or_idx >= 0:
-                dest_or_indices.add(or_idx)
+                or_destinations.add(or_idx)
             else:
-                solo_count += 1
+                solo_order_destinations.add(o)
 
-        connections += len(dest_or_indices) + solo_count
+        connections += len(or_destinations) + len(solo_order_destinations)
 
     return max(connections, 1)
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 4 — ABSOLUTE RIDERS CALCULATION
+# ═════════════════════════════════════════════════════════════════════════════
+
 def compute_absolute_riders(orders_xy: list, shops_xy: list,
-                             radius: float = 1.0) -> tuple:
+                             radius: float = 1.0,
+                             shop_to_orders: dict = None) -> tuple:
     """
     Compute the absolute minimum riders needed (Section 4).
 
     Uses radius=1.0 km regardless of difficulty level.
+    If shop_to_orders is provided (from app.py's geographic assignment),
+    uses it directly. Otherwise generates a geographic assignment internally.
+
     Returns: (abs_riders, final_or_regions, final_sr_regions,
                solo_orders, solo_shops)
     """
@@ -444,10 +509,24 @@ def compute_absolute_riders(orders_xy: list, shops_xy: list,
         if not orders_xy or not shops_xy:
             return 1, [], [], list(range(len(orders_xy))), list(range(len(shops_xy)))
 
-        ABS_RADIUS = 1.0  # always 1.0 for absolute riders (Section 4)
+        ABS_RADIUS = 1.0  # always 1.0 for absolute riders (Section 4 of spec)
 
         # ── Shop assignment ───────────────────────────────────────────────────
-        _shop_to_orders = assign_shops_to_orders(len(orders_xy), len(shops_xy))
+        if shop_to_orders is not None:
+            # Use the externally provided geographic assignment from app.py
+            _shop_to_orders = {int(k): list(v) for k, v in shop_to_orders.items()}
+        else:
+            # Build geographic assignment internally (proximity-based)
+            _shop_to_orders = assign_shops_to_orders(
+                len(orders_xy), len(shops_xy),
+                orders_xy=orders_xy, shops_xy=shops_xy
+            )
+
+        # Verify all shops are present in the mapping
+        for s in range(len(shops_xy)):
+            if s not in _shop_to_orders:
+                _shop_to_orders[s] = []
+
         order_to_shop = {}
         for s, ords in _shop_to_orders.items():
             for o in ords:
@@ -474,19 +553,14 @@ def compute_absolute_riders(orders_xy: list, shops_xy: list,
                            for o in reg["members"]}
 
         # ── Select non-overlapping shop regions ───────────────────────────────
-        # Annotate SR candidates: valid only if ALL their orders go to at most
-        # one OR destination (else they'd split a delivery and cost more riders)
         for cand in sr_cands:
             orders_served = []
             for s in cand["members"]:
                 orders_served.extend(_shop_to_orders.get(s, []))
             or_dest = set(order_to_or_idx.get(o, -1) for o in orders_served)
             or_dest.discard(-1)
-            # Allow shop regions even if they serve multiple OR destinations;
-            # conflict resolution will handle it. Just annotate.
             cand["has_match"] = len(or_dest) > 0
             if or_dest:
-                # pick distance to best-matching OR centroid
                 best_d = float("inf")
                 for or_idx in or_dest:
                     d = euclidean_km(
@@ -500,6 +574,10 @@ def compute_absolute_riders(orders_xy: list, shops_xy: list,
         final_sr, solo_shops = select_regions(sr_cands, len(shops_xy))
 
         # ── Count connections = absolute riders ───────────────────────────────
+        # CRITICAL FIX: _count_connections uses SETS to deduplicate
+        # (source_group → dest_group) pairs, so:
+        #   - All shops in SR-3 delivering to OR-7 = 1 connection (not N)
+        #   - Same solo shop with 5 orders all in OR-7 = 1 connection (not 5)
         abs_riders = _count_connections(
             final_or, final_sr, solo_orders, solo_shops,
             _shop_to_orders, order_to_or_idx
@@ -566,7 +644,13 @@ def run_delivery_drill(orders_xy: list, shops_xy: list, riders_xy: list,
                 shop_to_orders = _shop_to_orders
             else:
                 shop_to_orders = assign_shops_to_orders(
-                    len(orders_xy), len(shops_xy))
+                    len(orders_xy), len(shops_xy),
+                    orders_xy=orders_xy, shops_xy=shops_xy)
+
+        # Ensure all shops present
+        for s in range(len(shops_xy)):
+            if s not in shop_to_orders:
+                shop_to_orders[s] = []
 
         order_to_shop = {}
         for s, ords in shop_to_orders.items():
@@ -615,26 +699,83 @@ def run_delivery_drill(orders_xy: list, shops_xy: list, riders_xy: list,
 
         sr_regions, solo_shops = select_regions(sr_cands, len(shops_xy))
 
+        # ── Count total connections for this drill ────────────────────────────
+        total_connections = _count_connections(
+            or_regions, sr_regions, solo_orders, solo_shops,
+            shop_to_orders, order_to_or_idx
+        )
+
         # ── Build delivery units (shop-region or solo-shop) ───────────────────
-        # Each unit encapsulates a position + list of shops + list of orders
+        # Each unit: source position + shops + orders they serve
+        # A unit corresponds to 1 connection (needs 1 rider)
         units = []
 
         for sr in sr_regions:
-            orders_served = []
+            # Determine which unique destinations this SR has
+            all_orders_for_sr = []
             for s in sr["members"]:
-                orders_served.extend(shop_to_orders.get(s, []))
-            units.append({
-                "pos": (sr["cx"], sr["cy"]),
-                "shops": sr["members"],
-                "orders": orders_served,
-            })
+                all_orders_for_sr.extend(shop_to_orders.get(s, []))
+
+            # Group by OR destination vs solo
+            dest_or_set: set = set()
+            solo_dest_set: set = set()
+            for o in all_orders_for_sr:
+                oi = order_to_or_idx.get(o, -1)
+                if oi >= 0:
+                    dest_or_set.add(oi)
+                else:
+                    solo_dest_set.add(o)
+
+            # Each unique (SR → OR) pair → 1 unit
+            for or_idx in dest_or_set:
+                or_orders = [o for o in all_orders_for_sr
+                             if order_to_or_idx.get(o, -1) == or_idx]
+                units.append({
+                    "pos": (sr["cx"], sr["cy"]),
+                    "shops": sr["members"],
+                    "orders": or_orders,
+                    "dest_type": "region",
+                    "dest_idx": or_idx,
+                })
+            # Each unique solo order → 1 unit
+            for o in solo_dest_set:
+                units.append({
+                    "pos": (sr["cx"], sr["cy"]),
+                    "shops": sr["members"],
+                    "orders": [o],
+                    "dest_type": "solo",
+                    "dest_idx": o,
+                })
 
         for s in solo_shops:
-            units.append({
-                "pos": shops_xy[s],
-                "shops": [s],
-                "orders": shop_to_orders.get(s, []),
-            })
+            solo_orders_for_s = shop_to_orders.get(s, [])
+            dest_or_set: set = set()
+            solo_dest_set: set = set()
+            for o in solo_orders_for_s:
+                oi = order_to_or_idx.get(o, -1)
+                if oi >= 0:
+                    dest_or_set.add(oi)
+                else:
+                    solo_dest_set.add(o)
+
+            for or_idx in dest_or_set:
+                or_orders = [o for o in solo_orders_for_s
+                             if order_to_or_idx.get(o, -1) == or_idx]
+                units.append({
+                    "pos": shops_xy[s],
+                    "shops": [s],
+                    "orders": or_orders,
+                    "dest_type": "region",
+                    "dest_idx": or_idx,
+                })
+            for o in solo_dest_set:
+                units.append({
+                    "pos": shops_xy[s],
+                    "shops": [s],
+                    "orders": [o],
+                    "dest_type": "solo",
+                    "dest_idx": o,
+                })
 
         # ── Assign riders to units (Gale-Shapley-style matching) ──────────────
         unassigned_units = list(units)
@@ -717,7 +858,8 @@ def update_agent_memory(difficulty: str, score: float,
     Store episode result in AGENT_MEMORY and persist to disk.
 
     `extra` can carry: city, n_orders, n_shops, n_riders, abs_riders,
-                       delivered, drills, total_dist, reward.
+                       delivered, drills, total_dist, reward, layout_hash,
+                       n_or, n_sr, radius.
     """
     try:
         AGENT_MEMORY["total_runs"] = AGENT_MEMORY.get("total_runs", 0) + 1
@@ -772,24 +914,36 @@ def update_agent_memory(difficulty: str, score: float,
             AGENT_MEMORY["strategy"] = "normal"
             AGENT_MEMORY["radius_tolerance"] = 1.0
 
-        # Store episode record for learning (Section 7)
+        # Store run record for learning (Section 6 of spec)
         if extra:
-            ep = {
-                "difficulty":       difficulty,
+            run_record = {
                 "city":             extra.get("city", ""),
                 "n_orders":         extra.get("n_orders", 0),
                 "n_shops":          extra.get("n_shops", 0),
                 "n_riders":         extra.get("n_riders", 0),
                 "absolute_riders":  extra.get("abs_riders", 0),
-                "delivered":        extra.get("delivered", 0),
+                "difficulty":       difficulty,
+                "radius":           extra.get("radius", 1.0),
+                "n_or":             extra.get("n_or", 0),
+                "n_sr":             extra.get("n_sr", 0),
                 "drills":           extra.get("drills", 1),
+                "riders_used":      extra.get("riders_used", 0),
+                "reward":           extra.get("reward", score),
+                "layout_hash":      extra.get("layout_hash", ""),
+                # Legacy fields kept for compatibility
+                "delivered":        extra.get("delivered", 0),
                 "score":            score,
                 "accuracy":         extra.get("accuracy", 0.0),
-                "reward":           extra.get("reward", 0.0),
                 "total_dist":       extra.get("total_dist", 0.0),
             }
+            # Store in "runs" (new spec-compliant schema)
+            runs_list = AGENT_MEMORY.setdefault("runs", [])
+            runs_list.append(run_record)
+            if len(runs_list) > 100:
+                runs_list.pop(0)
+            # Also keep "episodes" alias for backward compatibility
             eps = AGENT_MEMORY.setdefault("episodes", [])
-            eps.append(ep)
+            eps.append(run_record)
             if len(eps) > 100:
                 eps.pop(0)
 

@@ -1,17 +1,64 @@
 {
-  "total_episodes": 8,
-  "avg_accuracy": 97.5,
-  "difficulty_thresholds": {
-    "easy_min_ratio": 1.0,
-    "medium_min_ratio": 0.45,
-    "hard_min_ratio": 0.2
+  "total_runs": 1,
+  "difficulty_history": {
+    "easy": {
+      "runs": [],
+      "avg_score": 0.0,
+      "threshold_pct": 1.0
+    },
+    "medium": {
+      "runs": [],
+      "avg_score": 0.0,
+      "threshold_range": [
+        0.45,
+        0.99
+      ]
+    },
+    "hard": {
+      "runs": [
+        0.85
+      ],
+      "avg_score": 0.85,
+      "threshold_range": [
+        0.2,
+        0.45
+      ]
+    },
+    "super_hard": {
+      "runs": [],
+      "avg_score": 0.0,
+      "threshold_pct": 0.2
+    }
   },
-  "radius_config": {
-    "easy": 1.0,
-    "medium": 1.5,
-    "hard": 2.0,
-    "super_hard": 2.5
-  },
+  "region_success_rate": 0.0,
+  "last_10_scores": [
+    0.85
+  ],
+  "strategy": "conservative",
+  "radius_tolerance": 0.9,
+  "improvement_count": 0,
+  "regression_count": 0,
+  "runs": [
+    {
+      "city": "Indore",
+      "n_orders": 20,
+      "n_shops": 10,
+      "n_riders": 8,
+      "absolute_riders": 18,
+      "difficulty": "hard",
+      "radius": 2.0,
+      "n_or": 7,
+      "n_sr": 2,
+      "drills": 1,
+      "riders_used": 8,
+      "reward": 0.85,
+      "layout_hash": "",
+      "delivered": 11,
+      "score": 0.85,
+      "accuracy": 100.0,
+      "total_dist": 0.0
+    }
+  ],
   "episodes": [
     {
       "difficulty": "easy",
@@ -100,6 +147,38 @@
       "drills": 4,
       "score": 0.65,
       "accuracy": 100.0
+    },
+    {
+      "city": "Indore",
+      "n_orders": 20,
+      "n_shops": 10,
+      "n_riders": 8,
+      "absolute_riders": 18,
+      "difficulty": "hard",
+      "radius": 2.0,
+      "n_or": 7,
+      "n_sr": 2,
+      "drills": 1,
+      "riders_used": 8,
+      "reward": 0.85,
+      "layout_hash": "",
+      "delivered": 11,
+      "score": 0.85,
+      "accuracy": 100.0,
+      "total_dist": 0.0
     }
-  ]
+  ],
+  "total_episodes": 9,
+  "avg_accuracy": 97.5,
+  "difficulty_thresholds": {
+    "easy_min_ratio": 1.0,
+    "medium_min_ratio": 0.45,
+    "hard_min_ratio": 0.2
+  },
+  "radius_config": {
+    "easy": 1.0,
+    "medium": 1.5,
+    "hard": 2.0,
+    "super_hard": 2.5
+  }
 }
