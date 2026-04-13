@@ -39,274 +39,273 @@ SHARED_O2S_MAP = None
 LAST_BREAKDOWN_STRING = ""
 
 def reset_rewards():
-    REWARD_LOG["accumulated"] = 0.0
-    REWARD_LOG["events"] = []
+    try:
+        REWARD_LOG["accumulated"] = 0.0
+        REWARD_LOG["events"] = []
+    except Exception: pass
 
 def add_reward(val):
-    REWARD_LOG["accumulated"] += val
+    try:
+        REWARD_LOG["accumulated"] += val
+    except Exception: pass
 
 def euclidean_km(p1, p2):
     try:
         if p1 == p2:
             return 0.0
-        R = 6371
-        dlat = math.radians(p2[0] - p1[0])
-        dlon = math.radians(p2[1] - p1[1])
-        a = math.sin(dlat / 2)**2 + math.cos(math.radians(p1[0])) * math.cos(math.radians(p2[0])) * math.sin(dlon / 2)**2
-        a = max(0.0, min(1.0, a))
-        return R * 2 * math.asin(math.sqrt(a))
+        from math import radians, sin, cos, sqrt, atan2
+        R = 6371.0
+        dlat = radians(p2[0] - p1[0])
+        dlon = radians(p2[1] - p1[1])
+        a = sin(dlat / 2)**2 + cos(radians(p1[0])) * cos(radians(p2[0])) * sin(dlon / 2)**2
+        return R * 2 * atan2(sqrt(a), sqrt(1 - a))
     except Exception:
         return 0.0
 
-def build_candidate_circles(points_xy, radius_km):
+def enforce_shop_assignment(n_orders, n_shops, existing_map=None):
+    try:
+        if existing_map is not None:
+            valid = True
+            shop_has_order = {s: False for s in range(n_shops)}
+            for o in range(n_orders):
+                if o not in existing_map:
+                    valid = False
+                    break
+                s = existing_map[o]
+                if s < 0 or s >= n_shops:
+                    valid = False
+                    break
+                shop_has_order[s] = True
+            
+            if valid and all(shop_has_order.values()):
+                return existing_map
+                
+        orders = list(range(n_orders))
+        shops = list(range(n_shops))
+        random.shuffle(orders)
+        random.shuffle(shops)
+        o2s = {}
+        for i in range(n_shops):
+            o2s[orders[i]] = shops[i]
+        for i in range(n_shops, n_orders):
+            o2s[orders[i]] = random.choice(shops)
+        return o2s
+    except Exception:
+        return {i: i % n_shops for i in range(n_orders)}
+
+def generate_candidates(points, radius_km):
     try:
         candidates = []
-        n = len(points_xy)
-        
-        if n > 100:
+        n = len(points)
+        if n > 80:
             assigned = set()
             for i in range(n):
                 if i in assigned: continue
-                members = [j for j in range(n) if euclidean_km(points_xy[i], points_xy[j]) <= radius_km + 1e-9]
+                members = [j for j in range(n) if euclidean_km(points[i], points[j]) <= radius_km + 1e-9]
                 if len(members) >= 2:
-                    candidates.append({"center": points_xy[i], "members": members})
+                    candidates.append(members)
                     assigned.update(members)
             return candidates
-            
+
+        for i in range(n):
+            members = [k for k in range(n) if euclidean_km(points[i], points[k]) <= radius_km + 1e-9]
+            if len(members) >= 2:
+                candidates.append(members)
+                
         for i in range(n):
             for j in range(i+1, n):
-                if euclidean_km(points_xy[i], points_xy[j]) <= 2 * radius_km + 1e-9:
-                    cx = (points_xy[i][0] + points_xy[j][0]) / 2.0
-                    cy = (points_xy[i][1] + points_xy[j][1]) / 2.0
-                    members = [k for k in range(n) if euclidean_km((cx, cy), points_xy[k]) <= radius_km + 1e-9]
+                if euclidean_km(points[i], points[j]) <= 2 * radius_km + 1e-9:
+                    cx = (points[i][0] + points[j][0]) / 2.0
+                    cy = (points[i][1] + points[j][1]) / 2.0
+                    members = [k for k in range(n) if euclidean_km((cx, cy), points[k]) <= radius_km + 1e-9]
                     if len(members) >= 2:
-                        candidates.append({"center": (cx, cy), "members": members})
-                        
-        for i in range(n):
-            cx, cy = points_xy[i]
-            members = [k for k in range(n) if euclidean_km((cx, cy), points_xy[k]) <= radius_km + 1e-9]
-            if len(members) >= 2:
-                candidates.append({"center": (cx, cy), "members": members})
-                
-        return candidates
+                        candidates.append(members)
+                         
+        unique_cands = []
+        seen = set()
+        for c in candidates:
+            c.sort()
+            t = tuple(c)
+            if t not in seen:
+                seen.add(t)
+                unique_cands.append(c)
+        return unique_cands
     except Exception:
         return []
 
-def select_regions(candidates, points_xy, radius_km):
+def min_riders_to_cover(targets, candidates):
     try:
-        def compactness(members):
-            s = 0.0
-            for i in range(len(members)):
-                for j in range(i+1, len(members)):
-                    s += euclidean_km(points_xy[members[i]], points_xy[members[j]])
-            return s
-            
-        candidates_sorted = sorted(candidates, key=lambda c: (-len(c["members"]), compactness(c["members"])))
-        
-        selected_regions = []
-        covered_points = set()
-        
-        for cand in candidates_sorted:
-            c_members = set(cand["members"])
-            if len(c_members) >= 2 and len(c_members.intersection(covered_points)) == 0:
-                selected_regions.append(cand)
-                covered_points.update(c_members)
-                
-        n = len(points_xy)
-        standalone = [i for i in range(n) if i not in covered_points]
-        
-        final_regions = []
-        for r in selected_regions:
-            members = sorted(list(r["members"]))
-            cx = sum(points_xy[m][0] for m in members) / len(members)
-            cy = sum(points_xy[m][1] for m in members) / len(members)
-            final_regions.append({
-                "cx": cx,
-                "cy": cy,
-                "radius": radius_km,
-                "members": members
-            })
-            
-        return final_regions, standalone
+        if not targets: return 0
+        count = 0
+        remaining = set(targets)
+        cands = [set(c) for c in candidates]
+        while remaining:
+            best_cand = None
+            best_intersect = 0
+            for c in cands:
+                inter = remaining.intersection(c)
+                if len(inter) > best_intersect:
+                    best_intersect = len(inter)
+                    best_cand = inter
+            if best_intersect > 1:
+                remaining -= best_cand
+                count += 1
+            else:
+                count += len(remaining)
+                break
+        return count
     except Exception:
-        return [], list(range(len(points_xy)))
+        return len(targets)
 
-def cross_validate_regions(order_regions, shop_regions, standalone_orders, standalone_shops, shop_to_orders, orders_xy, shops_xy, radius_km):
+def internal_dist(members, points):
     try:
-        o2or = {}
-        for i, reg in enumerate(order_regions):
-            for o in reg["members"]:
-                o2or[o] = i
+        d = 0.0
+        for i in range(len(members)):
+            for j in range(i+1, len(members)):
+                d += euclidean_km(points[members[i]], points[members[j]])
+        return d
+    except Exception:
+        return 0.0
+
+def cross_validate(selected_order_regions, selected_shop_regions, o2s, orders_xy, radius_km):
+    try:
+        def fits_in_circle(members):
+            if len(members) <= 1: return True
+            for i in members:
+                if all(euclidean_km(orders_xy[i], orders_xy[j]) <= radius_km + 1e-9 for j in members):
+                    return True
+            for i in members:
+                for j in members:
+                    cx = (orders_xy[i][0] + orders_xy[j][0]) / 2.0
+                    cy = (orders_xy[i][1] + orders_xy[j][1]) / 2.0
+                    if all(euclidean_km((cx, cy), orders_xy[k]) <= radius_km + 1e-9 for k in members):
+                        return True
+            return False
+
+        merged = True
+        while merged:
+            merged = False
+            o_reg_dict = {i: reg for i, reg in enumerate(selected_order_regions)}
+            for sr in selected_shop_regions:
+                served_ors = set()
+                for s in sr:
+                    for o, shop_id in o2s.items():
+                        if shop_id == s:
+                            for i, o_reg in o_reg_dict.items():
+                                if o in o_reg:
+                                    served_ors.add(i)
+                                    break
                 
-        for sr in shop_regions:
-            or_destinations = set()
-            for s in sr["members"]:
-                for o in shop_to_orders.get(s, []):
-                    if o in o2or:
-                        or_destinations.add(o2or[o])
-                        
-            or_list = list(or_destinations)
-            merged_something = True
-            while merged_something and len(or_list) >= 2:
-                merged_something = False
-                for i in range(len(or_list)):
-                    for j in range(i+1, len(or_list)):
-                        r1 = or_list[i]
-                        r2 = or_list[j]
-                        if r1 == -1 or r2 == -1: continue
-                        
-                        m1 = order_regions[r1]["members"]
-                        m2 = order_regions[r2]["members"]
-                        combined_members = m1 + m2
-                        
-                        def can_fit_in_circle(members):
-                            for mi in members:
-                                for mj in members:
-                                    cx = (orders_xy[mi][0] + orders_xy[mj][0]) / 2.0
-                                    cy = (orders_xy[mi][1] + orders_xy[mj][1]) / 2.0
-                                    if all(euclidean_km((cx, cy), orders_xy[mk]) <= radius_km + 1e-9 for mk in members):
-                                        return True
-                            return False
-                            
-                        if can_fit_in_circle(combined_members):
-                            order_regions[r1]["members"] = sorted(combined_members)
-                            order_regions[r1]["cx"] = sum(orders_xy[m][0] for m in combined_members) / len(combined_members)
-                            order_regions[r1]["cy"] = sum(orders_xy[m][1] for m in combined_members) / len(combined_members)
-                            
-                            order_regions[r2]["members"] = []
-                            for m in combined_members:
-                                o2or[m] = r1
-                                
-                            or_list[j] = -1
-                            merged_something = True
-                            break
-                    if merged_something:
-                        break
-                or_list = [x for x in or_list if x != -1]
-                
-        new_order_regions = []
-        new_o2or = {}
-        for r in order_regions:
-            if r["members"]:
-                new_idx = len(new_order_regions)
-                new_order_regions.append(r)
-                for o in r["members"]:
-                    new_o2or[o] = new_idx
-        order_regions = new_order_regions
-        o2or = new_o2or
-        
-        s2or = {}
-        for i, reg in enumerate(shop_regions):
-            for s in reg["members"]:
-                s2or[s] = i
-                
-        stands_to_remove = set()
-        
-        for s in standalone_shops:
-            if s in stands_to_remove: continue
-            
-            ors_supplied = set()
-            for o in shop_to_orders.get(s, []):
-                if o in o2or:
-                    ors_supplied.add(o2or[o])
-                    
-            if not ors_supplied: continue
-            
-            for s2 in range(len(shops_xy)):
-                if s == s2: continue
-                common_or = False
-                for o2 in shop_to_orders.get(s2, []):
-                    if o2 in o2or and o2or[o2] in ors_supplied:
-                        common_or = True
-                        break
-                        
-                if common_or:
-                    if euclidean_km(shops_xy[s], shops_xy[s2]) <= 2 * radius_km + 1e-9:
-                        if s2 in standalone_shops and s2 not in stands_to_remove:
-                            cx = (shops_xy[s][0] + shops_xy[s2][0]) / 2.0
-                            cy = (shops_xy[s][1] + shops_xy[s2][1]) / 2.0
-                            shop_regions.append({
-                                "cx": cx,
-                                "cy": cy,
-                                "radius": radius_km,
-                                "members": sorted([s, s2])
-                            })
-                            stands_to_remove.add(s)
-                            stands_to_remove.add(s2)
-                            break
-                        elif s2 in s2or:
-                            r_idx = s2or[s2]
-                            members = shop_regions[r_idx]["members"] + [s]
-                            
-                            def can_fit_in_circle(mems):
-                                for mi in mems:
-                                    for mj in mems:
-                                        cx = (shops_xy[mi][0] + shops_xy[mj][0]) / 2.0
-                                        cy = (shops_xy[mi][1] + shops_xy[mj][1]) / 2.0
-                                        if all(euclidean_km((cx, cy), shops_xy[mk]) <= radius_km + 1e-9 for mk in mems):
-                                            return True
-                                return False
-                                
-                            if can_fit_in_circle(members):
-                                shop_regions[r_idx]["members"] = sorted(members)
-                                shop_regions[r_idx]["cx"] = sum(shops_xy[m][0] for m in members) / len(members)
-                                shop_regions[r_idx]["cy"] = sum(shops_xy[m][1] for m in members) / len(members)
-                                stands_to_remove.add(s)
-                                s2or[s] = r_idx
+                served_ors = list(served_ors)
+                for i in range(len(served_ors)):
+                    for j in range(i+1, len(served_ors)):
+                        r1 = served_ors[i]
+                        r2 = served_ors[j]
+                        if r1 in o_reg_dict and r2 in o_reg_dict:
+                            combo = list(set(o_reg_dict[r1]) | set(o_reg_dict[r2]))
+                            if fits_in_circle(combo):
+                                o_reg_dict[r1] = combo
+                                del o_reg_dict[r2]
+                                merged = True
                                 break
-                                
-        standalone_shops = [x for x in standalone_shops if x not in stands_to_remove]
-        return order_regions, shop_regions, standalone_orders, standalone_shops
+                    if merged: break
+                if merged: break
+            if merged:
+                selected_order_regions = list(o_reg_dict.values())
+        return selected_order_regions
     except Exception:
-        return order_regions, shop_regions, standalone_orders, standalone_shops
+        return selected_order_regions
 
-def enforce_shop_assignment(o2s_map, n_orders, n_shops):
+def format_regions(regions, points, radius_km):
     try:
-        s2o = {s: [] for s in range(n_shops)}
-        if o2s_map:
-            for o, s in o2s_map.items():
-                if 0 <= s < n_shops:
-                    s2o[s].append(o)
-                    
-        empty_shops = [s for s, ords in s2o.items() if not ords]
-        
-        if not empty_shops and sum(len(ords) for ords in s2o.values()) == n_orders:
-            return s2o
-            
-        s2o_new = {s: [] for s in range(n_shops)}
-        orders = list(range(n_orders))
-        shops = list(range(n_shops))
-        
-        random.shuffle(orders)
-        random.shuffle(shops)
-        
-        for i in range(n_shops):
-            s2o_new[shops[i]].append(orders[i])
-            
-        for i in range(n_shops, n_orders):
-            s2o_new[random.choice(shops)].append(orders[i])
-            
-        return s2o_new
+        out = []
+        for reg in regions:
+            if len(reg) >= 2:
+                cx = sum(points[m][0] for m in reg) / len(reg)
+                cy = sum(points[m][1] for m in reg) / len(reg)
+                out.append({
+                    "cx": cx,
+                    "cy": cy,
+                    "radius": radius_km,
+                    "members": sorted(list(reg))
+                })
+        return out
     except Exception:
-        return {s: [] for s in range(n_shops)}
+        return []
 
-def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
-    global LAST_BREAKDOWN_STRING
+def build_regions(orders_xy, shops_xy, radius_km, o2s):
     try:
         n_orders = len(orders_xy)
         n_shops = len(shops_xy)
-        o2s_map = SHARED_O2S_MAP or {}
-        shop_to_orders = enforce_shop_assignment(o2s_map, n_orders, n_shops)
         
-        oc = build_candidate_circles(orders_xy, 1.0)
-        or_regions, solo_orders = select_regions(oc, orders_xy, 1.0)
+        order_cands = generate_candidates(orders_xy, radius_km)
+        shop_cands = generate_candidates(shops_xy, radius_km)
         
-        sc = build_candidate_circles(shops_xy, 1.0)
-        sr_regions, solo_shops = select_regions(sc, shops_xy, 1.0)
+        scored_cands = []
+        for c in order_cands:
+            shops_needed = [o2s[o] for o in c if o in o2s]
+            base_r = len(shops_needed)
+            actual_r = min_riders_to_cover(shops_needed, shop_cands)
+            savings = base_r - actual_r
+            dist = internal_dist(c, orders_xy)
+            scored_cands.append({
+                "type": "order", "members": c, "score": savings, "size": len(c), "dist": dist
+            })
+            
+        for c in shop_cands:
+            orders_served = [o for s in c for o, shp in o2s.items() if shp == s]
+            base_r = len(orders_served)
+            actual_r = min_riders_to_cover(orders_served, order_cands)
+            savings = base_r - actual_r
+            dist = internal_dist(c, shops_xy)
+            scored_cands.append({
+                "type": "shop", "members": c, "score": savings, "size": len(c), "dist": dist
+            })
+            
+        scored_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
         
-        or_regions, sr_regions, solo_orders, solo_shops = cross_validate_regions(
-            or_regions, sr_regions, solo_orders, solo_shops, shop_to_orders, orders_xy, shops_xy, 1.0
-        )
+        selected_o = []
+        selected_s = []
+        covered_o = set()
+        covered_s = set()
+        
+        for c in scored_cands:
+            mems = c["members"]
+            if c["type"] == "order":
+                if not any(m in covered_o for m in mems):
+                    selected_o.append(mems)
+                    covered_o.update(mems)
+            else:
+                if not any(m in covered_s for m in mems):
+                    selected_s.append(mems)
+                    covered_s.update(mems)
+                    
+        selected_o = cross_validate(selected_o, selected_s, o2s, orders_xy, radius_km)
+        
+        or_regions = format_regions(selected_o, orders_xy, radius_km)
+        sr_regions = format_regions(selected_s, shops_xy, radius_km)
+        
+        covered_o_final = set()
+        for r in or_regions: covered_o_final.update(r["members"])
+        solo_orders = [i for i in range(n_orders) if i not in covered_o_final]
+        
+        covered_s_final = set()
+        for r in sr_regions: covered_s_final.update(r["members"])
+        solo_shops = [i for i in range(n_shops) if i not in covered_s_final]
+        
+        return or_regions, sr_regions, solo_orders, solo_shops
+    except Exception:
+        return [], [], list(range(len(orders_xy))), list(range(len(shops_xy)))
+
+def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
+    global LAST_BREAKDOWN_STRING, SHARED_O2S_MAP
+    try:
+        n_orders = len(orders_xy)
+        n_shops = len(shops_xy)
+        o2s = enforce_shop_assignment(n_orders, n_shops, SHARED_O2S_MAP)
+        SHARED_O2S_MAP = o2s
+        
+        or_regions, sr_regions, solo_orders, solo_shops = build_regions(orders_xy, shops_xy, 1.0, o2s)
         
         o2or = {}
         for i, reg in enumerate(or_regions):
@@ -314,40 +313,26 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
                 o2or[o] = i
                 
         absolute_riders = 0
-        connection_descriptions = []
+        desc = []
         
         for sr in sr_regions:
-            orders_in_sr = set()
+            destinations = set()
             for s in sr["members"]:
-                orders_in_sr.update(shop_to_orders.get(s, []))
-                
-            dest_regions = set()
-            dest_solos = set()
-            for o in orders_in_sr:
-                if o in o2or:
-                    dest_regions.add(o2or[o])
-                else:
-                    dest_solos.add(o)
-                    
-            reg_riders = len(dest_regions) + len(dest_solos)
-            absolute_riders += reg_riders
-            connection_descriptions.append(f"SR({sr['members']})->{reg_riders}d")
+                oserved = [o for o, shp in o2s.items() if shp == s]
+                for o in oserved:
+                    destinations.add(o2or.get(o, f"solo_{o}"))
+            absolute_riders += len(destinations)
+            desc.append(f"SR({sr['members']})->{len(destinations)}d")
             
         for s in solo_shops:
-            orders_in_s = shop_to_orders.get(s, [])
-            dest_regions = set()
-            dest_solos = set()
-            for o in orders_in_s:
-                if o in o2or:
-                    dest_regions.add(o2or[o])
-                else:
-                    dest_solos.add(o)
-                    
-            s_riders = len(dest_regions) + len(dest_solos)
-            absolute_riders += s_riders
-            connection_descriptions.append(f"SoloS({s})->{s_riders}d")
+            destinations = set()
+            oserved = [o for o, shp in o2s.items() if shp == s]
+            for o in oserved:
+                destinations.add(o2or.get(o, f"solo_{o}"))
+            absolute_riders += len(destinations)
+            desc.append(f"SoloS({s})->{len(destinations)}d")
             
-        LAST_BREAKDOWN_STRING = " | ".join(connection_descriptions) if connection_descriptions else "No connections"
+        LAST_BREAKDOWN_STRING = " | ".join(desc) if desc else "No connections"
         return (max(1, absolute_riders), or_regions, sr_regions, solo_orders, solo_shops)
     except Exception as e:
         LAST_BREAKDOWN_STRING = f"Error: {e}"
@@ -355,35 +340,75 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
 
 def decide_difficulty(n_riders, absolute_riders):
     try:
-        user_r = float(n_riders)
-        abs_r = float(max(1, absolute_riders))
-        if user_r >= abs_r: 
-            return ("easy", 1.0)
-        elif abs_r * 0.45 <= user_r < abs_r: 
-            return ("medium", 1.5)
-        elif abs_r * 0.20 <= user_r < abs_r * 0.45: 
-            return ("hard", 2.0)
-        else: 
-            return ("super_hard", 2.5)
+        ur = float(n_riders)
+        ar = float(max(1, absolute_riders))
+        if ur >= ar: return ("easy", 1.0)
+        elif ar * 0.45 <= ur < ar: return ("medium", 1.5)
+        elif ar * 0.20 <= ur < ar * 0.45: return ("hard", 2.0)
+        else: return ("super_hard", 2.5)
     except Exception:
         return ("easy", 1.0)
+
+def assign_riders(delivery_tasks, riders_xy, radius_km):
+    try:
+        unassigned_riders = list(range(len(riders_xy)))
+        tasks_to_assign = list(delivery_tasks)
+        rider_asgn = {}
+
+        while tasks_to_assign and unassigned_riders:
+            prefs = {}
+            for idx, task in enumerate(tasks_to_assign):
+                r_dists = [(r, euclidean_km(task["pos"], riders_xy[r])) for r in unassigned_riders]
+                r_dists.sort(key=lambda x: x[1])
+                prefs[idx] = [r for r, d in r_dists]
+                
+            claimed = defaultdict(list)
+            for idx in range(len(tasks_to_assign)):
+                if prefs[idx]:
+                    claimed[prefs[idx][0]].append(idx)
+                    
+            if not claimed: break
+            
+            assigned_this_round = set()
+            
+            for rider, requesters in claimed.items():
+                if len(requesters) == 1:
+                    winner = requesters[0]
+                else:
+                    def worst_next_dist(idx):
+                        p = prefs[idx]
+                        if len(p) > 1:
+                            return euclidean_km(tasks_to_assign[idx]["pos"], riders_xy[p[1]])
+                        return float('inf')
+                    winner = max(requesters, key=worst_next_dist)
+                    
+                task = tasks_to_assign[winner]
+                rider_asgn[rider] = {
+                    "shops": task["shops"],
+                    "orders": task["orders"],
+                    "pos": task["pos"]
+                }
+                assigned_this_round.add(winner)
+                unassigned_riders.remove(rider)
+                
+            tasks_to_assign = [t for i, t in enumerate(tasks_to_assign) if i not in assigned_this_round]
+            
+        return rider_asgn
+    except Exception:
+        return {}
 
 def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
     try:
         n_orders = len(orders_xy)
         n_shops = len(shops_xy)
+        
         o2s_map = context.get("o2s_map", {})
-        shop_to_orders = enforce_shop_assignment(o2s_map, n_orders, n_shops)
-        
-        oc = build_candidate_circles(orders_xy, radius)
-        or_regions, solo_orders = select_regions(oc, orders_xy, radius)
-        
-        sc = build_candidate_circles(shops_xy, radius)
-        sr_regions, solo_shops = select_regions(sc, shops_xy, radius)
-        
-        or_regions, sr_regions, solo_orders, solo_shops = cross_validate_regions(
-            or_regions, sr_regions, solo_orders, solo_shops, shop_to_orders, orders_xy, shops_xy, radius
-        )
+        if not o2s_map:
+            o2s = enforce_shop_assignment(n_orders, n_shops, None)
+        else:
+            o2s = o2s_map
+            
+        or_regions, sr_regions, solo_orders, solo_shops = build_regions(orders_xy, shops_xy, radius, o2s)
         
         o2or = {}
         for i, reg in enumerate(or_regions):
@@ -392,85 +417,42 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
                 
         delivery_tasks = []
         for sr in sr_regions:
-            orders_by_dest = defaultdict(list)
+            dest_map = defaultdict(list)
             for s in sr["members"]:
-                for o in shop_to_orders.get(s, []):
-                    if o in o2or:
-                        orders_by_dest[f"or_{o2or[o]}"].append(o)
-                    else:
-                        orders_by_dest[f"solo_{o}"].append(o)
-                        
-            for dest_k, ords in orders_by_dest.items():
-                delivery_tasks.append({
-                    "pos": (sr["cx"], sr["cy"]),
-                    "shops": sr["members"],
-                    "orders": ords
-                })
+                oserved = [o for o, shp in o2s.items() if shp == s]
+                for o in oserved:
+                    # check if the order exists in current orders_xy
+                    if o < n_orders:
+                        dest_map[o2or.get(o, f"solo_{o}")].append(o)
+            for dest, ords in dest_map.items():
+                if ords:
+                    delivery_tasks.append({
+                        "pos": (sr["cx"], sr["cy"]),
+                        "shops": list(sr["members"]),
+                        "orders": ords
+                    })
                 
         for s in solo_shops:
-            orders_by_dest = defaultdict(list)
-            for o in shop_to_orders.get(s, []):
-                if o in o2or:
-                    orders_by_dest[f"or_{o2or[o]}"].append(o)
-                else:
-                    orders_by_dest[f"solo_{o}"].append(o)
-                    
-            for dest_k, ords in orders_by_dest.items():
-                delivery_tasks.append({
-                    "pos": shops_xy[s],
-                    "shops": [s],
-                    "orders": ords
-                })
+            dest_map = defaultdict(list)
+            oserved = [o for o, shp in o2s.items() if shp == s]
+            for o in oserved:
+                if o < n_orders:
+                    dest_map[o2or.get(o, f"solo_{o}")].append(o)
+            for dest, ords in dest_map.items():
+                if ords:
+                    delivery_tasks.append({
+                        "pos": shops_xy[s],
+                        "shops": [s],
+                        "orders": ords
+                    })
                 
-        unassigned_tasks = list(delivery_tasks)
-        unassigned_riders = list(range(len(riders_xy)))
-        rider_asgn = {}
+        rider_asgn = assign_riders(delivery_tasks, riders_xy, radius)
         
-        while unassigned_tasks and unassigned_riders:
-            preferences = {}
-            for i, task in enumerate(unassigned_tasks):
-                valid_r = []
-                for r in unassigned_riders:
-                    if euclidean_km(task["pos"], riders_xy[r]) <= radius + 1e-9:
-                        valid_r.append(r)
-                valid_r.sort(key=lambda r: euclidean_km(task["pos"], riders_xy[r]))
-                preferences[i] = valid_r
-                
-            claimed = defaultdict(list)
-            for i in range(len(unassigned_tasks)):
-                if preferences[i]:
-                    claimed[preferences[i][0]].append(i)
-                    
-            if not claimed:
-                break
-                
-            assigned_this_round = set()
-            
-            for rider, claiming_tasks in claimed.items():
-                if len(claiming_tasks) == 1:
-                    winner = claiming_tasks[0]
-                else:
-                    def worst_2nd_dist(idx):
-                        prefs = preferences[idx]
-                        if len(prefs) >= 2:
-                            return euclidean_km(unassigned_tasks[idx]["pos"], riders_xy[prefs[1]])
-                        return float('inf')
-                    winner = max(claiming_tasks, key=worst_2nd_dist)
-                    
-                task = unassigned_tasks[winner]
-                rider_asgn[rider] = {
-                    "shops": list(task["shops"]),
-                    "orders": list(task["orders"])
-                }
-                assigned_this_round.add(winner)
-                unassigned_riders.remove(rider)
-                
-            unassigned_tasks = [t for i, t in enumerate(unassigned_tasks) if i not in assigned_this_round]
-            
         delivered = []
         for info in rider_asgn.values():
             delivered.extend(info["orders"])
         delivered = list(set(delivered))
+        
         undelivered = [o for o in range(n_orders) if o not in delivered]
         idle_riders = [r for r in range(len(riders_xy)) if r not in rider_asgn]
         
@@ -482,7 +464,6 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         add_reward(-0.2 * len(idle_riders))
 
         return (delivered, undelivered, rider_asgn, idle_riders, or_regions, sr_regions)
-        
     except Exception as e:
         return ([], list(range(len(orders_xy))), {}, list(range(len(riders_xy))), [], [])
 
