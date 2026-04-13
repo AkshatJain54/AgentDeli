@@ -848,19 +848,19 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                 
                 # Plot all orders
                 for i, (lat, lon) in enumerate(state["order_positions"]):
-                    folium.CircleMarker(radius=4, color='#3388ff', fill=True,
+                    folium.CircleMarker(location=[lat, lon], radius=4, color='#3388ff', fill=True,
                         fill_color='#3388ff', fill_opacity=0.5, weight=1,
                         tooltip=f"Order #{i+1}").add_to(fmap)
                 
                 # Plot all shops
                 for i, (lat, lon) in enumerate(state["shop_positions"]):
-                    folium.CircleMarker(radius=4, color='#ff8800', fill=True,
+                    folium.CircleMarker(location=[lat, lon], radius=4, color='#ff8800', fill=True,
                         fill_color='#ff8800', fill_opacity=0.5, weight=1,
                         tooltip=f"Shop #{i+1}").add_to(fmap)
                 
                 # Plot all riders
                 for i, (lat, lon) in enumerate(state["rider_positions"]):
-                    folium.CircleMarker(radius=4, color='#22aa22', fill=True,
+                    folium.CircleMarker(location=[lat, lon], radius=4, color='#22aa22', fill=True,
                         fill_color='#22aa22', fill_opacity=0.5, weight=1,
                         tooltip=f"Rider #{i+1}").add_to(fmap)
 
