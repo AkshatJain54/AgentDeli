@@ -1,3 +1,4 @@
+REWARD_LOG = []
 import math
 import random
 import os
