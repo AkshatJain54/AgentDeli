@@ -435,96 +435,128 @@ def build_circular_regions(points, radius_km):
     except Exception:
         return []
 
-def build_order_regions(order_points, order_to_shop, shop_regions, R):
+def build_order_regions(order_points, order_to_shop, shop_regions, R_km):
     try:
         from math import radians, sin, cos, sqrt, atan2
-        def haversine(lat1, lon1, lat2, lon2):
-            R_earth = 6371
-            dlat = radians(lat2 - lat1)
-            dlon = radians(lon2 - lon1)
-            a = (sin(dlat/2)**2 + 
-                 cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon/2)**2)
-            return R_earth * 2 * atan2(sqrt(a), sqrt(1 - a))
-            
-        n_o = len(order_points)
+        import itertools
+
+        N = len(order_points)
+        if N < 2:
+            return []
+
+        # --- Build shop → region_id lookup ---
+        shop_to_rid = {}
+        for rid, region in enumerate(shop_regions):
+            for s in region:
+                shop_to_rid[s] = rid
+        # Shops not in any region get solo IDs starting at 10000
+        solo_offset = 10000
+        for oi in range(N):
+            s = order_to_shop.get(oi)
+            if s is not None and s not in shop_to_rid:
+                shop_to_rid[s] = solo_offset + s
+
+        def hav(lat1, lon1, lat2, lon2):
+            R_e = 6371.0
+            dlat = radians(lat2-lat1); dlon = radians(lon2-lon1)
+            a = sin(dlat/2)**2 + cos(radians(lat1))*cos(radians(lat2))*sin(dlon/2)**2
+            return R_e * 2 * atan2(sqrt(a), sqrt(1-a))
+
+        # --- STEP 1: Generate candidate circle centers ---
+        centers = []
+        for i in range(N):
+            centers.append((order_points[i][0], order_points[i][1]))
+        for i in range(N):
+            for j in range(i+1, N):
+                d = hav(order_points[i][0], order_points[i][1],
+                        order_points[j][0], order_points[j][1])
+                if d <= 2 * R_km:
+                    mid_lat = (order_points[i][0] + order_points[j][0]) / 2.0
+                    mid_lon = (order_points[i][1] + order_points[j][1]) / 2.0
+                    centers.append((mid_lat, mid_lon))
+
+        # --- STEP 2: For each center find members, discard if <2 ---
         candidates = []
-        
-        for i in range(n_o):
-            cx, cy = order_points[i]
-            members = [k for k in range(n_o) if haversine(cx, cy, order_points[k][0], order_points[k][1]) <= R + 1e-9]
-            if len(members) >= 2:
-                candidates.append(members)
-                
-        for i in range(n_o):
-            for j in range(i+1, n_o):
-                if haversine(order_points[i][0], order_points[i][1], order_points[j][0], order_points[j][1]) <= 2 * R + 1e-9:
-                    cx = (order_points[i][0] + order_points[j][0]) / 2.0
-                    cy = (order_points[i][1] + order_points[j][1]) / 2.0
-                    members = [k for k in range(n_o) if haversine(cx, cy, order_points[k][0], order_points[k][1]) <= R + 1e-9]
-                    if len(members) >= 2:
-                        candidates.append(members)
-                        
-        seen = set()
-        unique_cands = []
-        for c in candidates:
-            c_sorted = tuple(sorted(c))
-            if c_sorted not in seen:
-                seen.add(c_sorted)
-                unique_cands.append(list(c_sorted))
-                
-        scored_cands = []
-        for c in unique_cands:
-            shops = [order_to_shop.get(o) for o in c if o in order_to_shop]
-            distinct_sources = set()
-            for s in shops:
-                found = False
-                for idx, sr in enumerate(shop_regions):
-                    if s in sr:
-                        distinct_sources.add(f"sr_{idx}")
-                        found = True
-                        break
-                if not found:
-                    distinct_sources.add(f"solo_{s}")
-            
-            score = len(c) - len(distinct_sources)
-            dist = 0.0
-            for idx_1 in range(len(c)):
-                for idx_2 in range(idx_1+1, len(c)):
-                    dist += haversine(order_points[c[idx_1]][0], order_points[c[idx_1]][1], 
-                                      order_points[c[idx_2]][0], order_points[c[idx_2]][1])
-                                      
-            scored_cands.append({
-                "members": c,
-                "score": score,
-                "size": len(c),
-                "dist": dist
+        seen_members = set()
+        for clat, clon in centers:
+            members = []
+            for i in range(N):
+                d = hav(clat, clon,
+                        order_points[i][0], order_points[i][1])
+                if d <= R_km:
+                    members.append(i)
+            if len(members) < 2:
+                continue
+            key = frozenset(members)
+            if key in seen_members:
+                continue
+            seen_members.add(key)
+
+            # Score: len(members) - distinct_shop_sources
+            source_ids = []
+            for m in members:
+                s = order_to_shop.get(m)
+                source_ids.append(shop_to_rid.get(s, solo_offset + (s if s is not None else 99999)))
+            distinct_sources = len(set(source_ids))
+            score = len(members) - distinct_sources
+
+            # Compactness: sum of pairwise distances (lower = better)
+            compactness = 0.0
+            for a in range(len(members)):
+                for b in range(a+1, len(members)):
+                    compactness += hav(
+                        order_points[members[a]][0], order_points[members[a]][1],
+                        order_points[members[b]][0], order_points[members[b]][1]
+                    )
+
+            candidates.append({
+                'members': members,
+                'score': score,
+                'size': len(members),
+                'compactness': compactness
             })
-            
-        scored_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
-        
+
+        # --- STEP 3: Sort: score DESC, size DESC, compactness ASC ---
+        candidates.sort(key=lambda c: (-c['score'], -c['size'], c['compactness']))
+
+        # --- STEP 4: Greedy non-overlapping selection ---
         covered = set()
-        selected_regions = []
-        for cand in scored_cands:
-            c = cand["members"]
-            if not any(m in covered for m in c):
-                selected_regions.append(c)
-                covered.update(c)
-                
-        out_regions = []
-        for reg in selected_regions:
-            cx = sum(order_points[m][0] for m in reg) / len(reg)
-            cy = sum(order_points[m][1] for m in reg) / len(reg)
-            out_regions.append({
-                "cx": cx,
-                "cy": cy,
-                "radius": R,
-                "members": sorted(list(reg))
+        selected = []
+        for cand in candidates:
+            if any(m in covered for m in cand['members']):
+                continue
+            members = cand['members']
+            centroid_lat = sum(order_points[m][0] for m in members) / len(members)
+            centroid_lon = sum(order_points[m][1] for m in members) / len(members)
+            selected.append({
+                'members': members,
+                'cx': centroid_lat,
+                'cy': centroid_lon
             })
-            
-        return out_regions
+            covered.update(members)
+
+        return selected
+
+    except Exception:
+        return []
+
+def draw_order_regions(folium_map, order_regions, R_km):
+    try:
+        if folium_map is None:
+            return
+        import folium as _folium
+        for region in order_regions:
+            _folium.Circle(
+                location=[region['cx'], region['cy']],
+                radius=R_km * 1000,
+                color='blue',
+                dash_array='10',
+                fill=False,
+                weight=2,
+                tooltip=f"Order Region ({len(region['members'])} orders)"
+            ).add_to(folium_map)
     except Exception:
         pass
-    return []
 def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
     global LAST_BREAKDOWN_STRING, SHARED_O2S_MAP
     try:
@@ -537,6 +569,11 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
         
         shop_regions_sets = [set(sr["members"]) for sr in sr_regions]
         or_regions = build_order_regions(orders_xy, o2s, shop_regions_sets, 1.0)
+        try:
+            abs_map = globals().get("abs_map")
+            draw_order_regions(abs_map, or_regions, R_km=1.0)
+        except Exception:
+            pass
         
         o2or = {}
         for i, reg in enumerate(or_regions):
@@ -643,6 +680,11 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         
         shop_regions_sets = [set(sr["members"]) for sr in sr_regions]
         or_regions = build_order_regions(orders_xy, o2s, shop_regions_sets, radius)
+        try:
+            drill_map = globals().get("drill_map")
+            draw_order_regions(drill_map, or_regions, R_km=radius)
+        except Exception:
+            pass
         
         o2or = {}
         for i, reg in enumerate(or_regions):
