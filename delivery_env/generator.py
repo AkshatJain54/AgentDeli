@@ -859,7 +859,7 @@ def update_agent_memory(difficulty: str, score: float,
 
     `extra` can carry: city, n_orders, n_shops, n_riders, abs_riders,
                        delivered, drills, total_dist, reward, layout_hash,
-                       n_or, n_sr, radius.
+                       n_or, n_sr, radius, riders_saved_by_regions.
     """
     try:
         AGENT_MEMORY["total_runs"] = AGENT_MEMORY.get("total_runs", 0) + 1
@@ -902,6 +902,27 @@ def update_agent_memory(difficulty: str, score: float,
                 AGENT_MEMORY["regression_count"] = \
                     AGENT_MEMORY.get("regression_count", 0) + 1
 
+        # Track best score ever (Problem 5)
+        try:
+            current_best = AGENT_MEMORY.get("best_score", 0.0)
+            if score > current_best:
+                AGENT_MEMORY["best_score"] = score
+        except Exception:
+            AGENT_MEMORY.setdefault("best_score", score)
+
+        # Update region_success_rate: fraction of runs where riders were saved  (Problem 5)
+        try:
+            riders_saved_this_run = (extra.get("riders_saved_by_regions", 0)
+                                     if extra else 0)
+            region_success_count = AGENT_MEMORY.get("region_success_count", 0)
+            if riders_saved_this_run > 0:
+                region_success_count += 1
+            AGENT_MEMORY["region_success_count"] = region_success_count
+            total_r = AGENT_MEMORY.get("total_runs", 1)
+            AGENT_MEMORY["region_success_rate"] = region_success_count / max(total_r, 1)
+        except Exception:
+            pass
+
         # Adapt radius tolerance based on region_success_rate
         rsr = AGENT_MEMORY.get("region_success_rate", 0.0)
         if rsr < 0.5:
@@ -917,24 +938,25 @@ def update_agent_memory(difficulty: str, score: float,
         # Store run record for learning (Section 6 of spec)
         if extra:
             run_record = {
-                "city":             extra.get("city", ""),
-                "n_orders":         extra.get("n_orders", 0),
-                "n_shops":          extra.get("n_shops", 0),
-                "n_riders":         extra.get("n_riders", 0),
-                "absolute_riders":  extra.get("abs_riders", 0),
-                "difficulty":       difficulty,
-                "radius":           extra.get("radius", 1.0),
-                "n_or":             extra.get("n_or", 0),
-                "n_sr":             extra.get("n_sr", 0),
-                "drills":           extra.get("drills", 1),
-                "riders_used":      extra.get("riders_used", 0),
-                "reward":           extra.get("reward", score),
-                "layout_hash":      extra.get("layout_hash", ""),
+                "city":                    extra.get("city", ""),
+                "n_orders":                extra.get("n_orders", 0),
+                "n_shops":                 extra.get("n_shops", 0),
+                "n_riders":                extra.get("n_riders", 0),
+                "absolute_riders":         extra.get("abs_riders", 0),
+                "difficulty":              difficulty,
+                "radius":                  extra.get("radius", 1.0),
+                "n_or":                    extra.get("n_or", 0),
+                "n_sr":                    extra.get("n_sr", 0),
+                "drills":                  extra.get("drills", 1),
+                "riders_used":             extra.get("riders_used", 0),
+                "riders_saved_by_regions": extra.get("riders_saved_by_regions", 0),
+                "reward":                  extra.get("reward", score),
+                "layout_hash":             extra.get("layout_hash", ""),
                 # Legacy fields kept for compatibility
-                "delivered":        extra.get("delivered", 0),
-                "score":            score,
-                "accuracy":         extra.get("accuracy", 0.0),
-                "total_dist":       extra.get("total_dist", 0.0),
+                "delivered":               extra.get("delivered", 0),
+                "score":                   score,
+                "accuracy":                extra.get("accuracy", 0.0),
+                "total_dist":              extra.get("total_dist", 0.0),
             }
             # Store in "runs" (new spec-compliant schema)
             runs_list = AGENT_MEMORY.setdefault("runs", [])
@@ -946,6 +968,12 @@ def update_agent_memory(difficulty: str, score: float,
             eps.append(run_record)
             if len(eps) > 100:
                 eps.pop(0)
+
+        # Remember last reward for next run comparison (Problem 5)
+        try:
+            AGENT_MEMORY["last_reward"] = score
+        except Exception:
+            pass
 
         # Persist
         try:

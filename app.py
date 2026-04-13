@@ -17,11 +17,13 @@ from delivery_env.generator import (
     generate_random_positions,
     euclidean_km,
     build_circular_regions,
+    assign_shops_to_orders,
     compute_absolute_riders,
     decide_difficulty,
     run_delivery_drill,
     update_agent_memory,
     AGENT_MEMORY,
+    _find_similar_run,
 )
 
 # ---- Constants & Config ----
@@ -376,21 +378,51 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
 
 # ---- Simulation Logic ----
 
-def compute_savings(dist_saved_km, riders_saved, n_riders_used, n_orders):
+def compute_savings(total_distance_traveled, riders_saved_by_regions, actual_riders_total):
+    """
+    Compute environmental savings using Indian delivery industry standards.
+    Source: ARAI fuel efficiency data + IPCC emission factors.
+    Vehicle: Motorcycle/Scooter (standard delivery vehicle in India)
+    Fuel consumption: 3.5 L/100km (ARAI certified)
+    CO2 factor: 2.31 kg/L (IPCC standard for petrol)
+    Fuel cost: Rs 106/L (current Indian average)
+    Energy content: 34.2 MJ/L
+    Trees equivalent: 21.77 kg CO2/year per tree (FRI India)
+    """
     try:
-        fuel = dist_saved_km * 0.08
-        co2 = fuel * 2.3
-        cost = dist_saved_km * 4.5
-        energy = fuel * 34.2
+        avg_dist_per_saved_rider = total_distance_traveled / max(actual_riders_total, 1)
+        fuel_saved_liters = riders_saved_by_regions * avg_dist_per_saved_rider * 3.5 / 100
+        co2_saved_kg = fuel_saved_liters * 2.31
+        cost_saved_inr = fuel_saved_liters * 106
+        energy_saved_mj = fuel_saved_liters * 34.2
+        trees_equivalent = co2_saved_kg / 21.77
+
+        # Environmental rating
+        if co2_saved_kg >= 10:
+            env_rating = "\U0001f333 Excellent — Significant carbon reduction"
+        elif co2_saved_kg >= 5:
+            env_rating = "\U0001f33f Good — Meaningful environmental contribution"
+        elif co2_saved_kg >= 1:
+            env_rating = "\U0001f343 Moderate — Some environmental benefit"
+        else:
+            env_rating = "\U0001f4ca Baseline — Optimize routes for greater impact"
+
         return {
-            "fuel_L": round(fuel, 2),
-            "co2_kg": round(co2, 2),
-            "cost_INR": round(cost, 2),
-            "energy_MJ": round(energy, 2),
-            "orders_per_rider": round(n_orders / max(1, n_riders_used), 2),
+            "fuel_L":          round(fuel_saved_liters, 2),
+            "co2_kg":          round(co2_saved_kg, 2),
+            "cost_INR":        round(cost_saved_inr, 2),
+            "energy_MJ":       round(energy_saved_mj, 2),
+            "trees":           round(trees_equivalent, 1),
+            "env_rating":      env_rating,
+            "avg_dist_saved":  round(avg_dist_per_saved_rider, 2),
         }
     except Exception:
-        return {"fuel_L": 0.0, "co2_kg": 0.0, "cost_INR": 0.0, "energy_MJ": 0.0, "orders_per_rider": 0.0}
+        return {
+            "fuel_L": 0.0, "co2_kg": 0.0, "cost_INR": 0.0,
+            "energy_MJ": 0.0, "trees": 0.0,
+            "env_rating": "\U0001f4ca Baseline — Optimize routes for greater impact",
+            "avg_dist_saved": 0.0,
+        }
 
 def generate_map(city, n_orders, n_shops, n_riders):
     global _map_state
@@ -432,26 +464,37 @@ def run_agent(city, n_orders, n_shops, n_riders):
         shops_gps = _map_state["shops"]
         riders_gps = _map_state["riders"]
         
-        o2s_map = _map_state.get("o2s_map")
-        if not o2s_map or _map_state.get("n_orders") != n_orders or _map_state.get("n_shops") != n_shops:
-            o2s_map = {}
-            unassigned = list(range(n_orders))
-            random.shuffle(unassigned)
-            for s in range(n_shops):
-                if unassigned:
-                    o = unassigned.pop()
-                    o2s_map[o] = s
-            for o in unassigned:
-                o2s_map[o] = random.randint(0, n_shops - 1)
-            _map_state["o2s_map"] = o2s_map
-            
         # Convert GPS to KM
         orders_km = [gps_to_km(lat, lon, city) for lat, lon in orders_gps]
         shops_km = [gps_to_km(lat, lon, city) for lat, lon in shops_gps]
         riders_km = [gps_to_km(lat, lon, city) for lat, lon in riders_gps]
 
-        # Phase 1: absolute riders
-        abs_res = compute_absolute_riders(orders_km, shops_km, radius=1.0)
+        # Build proximity-based shop→orders assignment (shop_idx → [order_idx, ...])
+        # This ensures shops close together serve orders close together → fewer connections
+        shop_to_orders_map = _map_state.get("shop_to_orders_map")
+        if (not shop_to_orders_map
+                or _map_state.get("n_orders") != n_orders
+                or _map_state.get("n_shops") != n_shops):
+            shop_to_orders_map = assign_shops_to_orders(
+                n_orders, n_shops,
+                orders_xy=orders_km, shops_xy=shops_km
+            )
+            _map_state["shop_to_orders_map"] = shop_to_orders_map
+
+        # Build o2s_map (order → shop) from the proximity assignment for UI/lookup
+        o2s_map = {}
+        for s_idx, ords in shop_to_orders_map.items():
+            for o_idx in ords:
+                o2s_map[o_idx] = s_idx
+        _map_state["o2s_map"] = o2s_map
+
+        # Phase 1: absolute riders — ALWAYS at 1.0 km radius
+        # Pass same shop_to_orders so regions and connection counting are consistent
+        abs_res = compute_absolute_riders(
+            orders_km, shops_km,
+            radius=1.0,
+            shop_to_orders=shop_to_orders_map
+        )
         abs_riders = abs_res[0] if isinstance(abs_res, tuple) else abs_res
         or_regs_abs = abs_res[1] if isinstance(abs_res, tuple) else []
         sr_regs_abs = abs_res[2] if isinstance(abs_res, tuple) else []
@@ -459,7 +502,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
         solo_shops_abs = abs_res[4] if isinstance(abs_res, tuple) else []
 
         abs_map_html = make_absolute_map(
-            city, abs_riders, n_orders, n_shops, orders_km, shops_km, o2s_map, 
+            city, abs_riders, n_orders, n_shops, orders_km, shops_km, o2s_map,
             or_regs_abs, sr_regs_abs, solo_orders_abs, solo_shops_abs, 1.0
         )
 
@@ -475,6 +518,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
         all_delivered_global = []
         drill_num = 0
         total_dist_traveled = 0.0
+        _actual_riders_total = 0   # sum of active rider count across ALL drills
         done = False
         
         or_regs = []
@@ -485,12 +529,14 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         while not done and drill_num < 10 and current_orders_km:
             drill_num += 1
-            
-            local_o2s_map = {local_idx: o2s_map[global_idx] for local_idx, global_idx in enumerate(current_orders_indices)}
-            
-            context = {"shop_to_orders": {s: [] for s in range(n_shops)}, "drill_num": drill_num}
-            for o, s in local_o2s_map.items():
-                context["shop_to_orders"][s].append(o)
+
+            # Build local shop→orders for this drill's active orders only
+            local_shop_to_orders = {s: [] for s in range(n_shops)}
+            for local_idx, global_idx in enumerate(current_orders_indices):
+                s = o2s_map.get(global_idx, 0)
+                local_shop_to_orders[s].append(local_idx)
+
+            context = {"shop_to_orders": local_shop_to_orders, "drill_num": drill_num}
                 
             delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs_drill, sr_regs_drill = \
                 run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, context)
@@ -500,6 +546,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
             if drill_num == 1:
                 global_rider_asgn = rider_asgn
+
+            # Accumulate active rider count for this drill
+            _actual_riders_total += len(rider_asgn)
 
             delivered_global = [current_orders_indices[i] for i in delivered_local]
             all_delivered_global.extend(delivered_global)
@@ -547,70 +596,189 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         n_delivered = len(all_delivered_global)
         accuracy = round(n_delivered / max(n_orders, 1) * 100.0, 1)
-        riders_used = len(global_rider_asgn) if drill_num == 1 else n_riders
-        riders_used = max(1, riders_used)
+        # riders_used = number of active connections made in drill 1
+        riders_used = max(1, len(global_rider_asgn))
         riders_saved = max(0, n_riders - riders_used)
-        
-        normalized_reward = math.tanh(raw_reward / 10.0)
-        delivery_score = n_delivered / max(n_orders, 1)
-        efficiency_score = riders_saved / max(n_riders, 1)
-        drill_factor = max(0.0, 1.0 - (drill_num - 1) * 0.08)
-        reward_component = (normalized_reward + 1) / 2
-        
+
+        # Reward formula per spec Part 6
+        delivery_rate = n_delivered / max(n_orders, 1)
+        drill_efficiency = 1.0 - (drill_num - 1) / max(drill_num, 5)
+        rider_efficiency = (1.0 - riders_used / max(n_riders, 1)) if n_riders > 0 else 0.0
         episode_score = round(
-            delivery_score * 0.45 + efficiency_score * 0.15 + 
-            drill_factor * 0.15 + reward_component * 0.25, 4
+            delivery_rate * 0.5 + drill_efficiency * 0.3 + rider_efficiency * 0.2, 4
         )
 
-        update_agent_memory(difficulty, episode_score)
-        
+        # ── Baseline savings calculation ──────────────────────────────────────
+        # Baseline: without region optimization, every order needs 1 dedicated rider
+        baseline_riders = n_orders
+        riders_saved_by_regions = max(0, baseline_riders - _actual_riders_total)
+        sav = compute_savings(total_dist_traveled, riders_saved_by_regions, _actual_riders_total)
+
+        # LEARNING vs RECALL detection per spec Part 6
+        similar_run = _find_similar_run(city, n_orders, n_riders)
+
+        # Capture last_reward BEFORE update_agent_memory overwrites it
+        _prev_reward = AGENT_MEMORY.get("last_reward", None)
+
+        update_agent_memory(difficulty, episode_score, extra={
+            "city": city,
+            "n_orders": n_orders,
+            "n_shops": n_shops,
+            "n_riders": n_riders,
+            "abs_riders": abs_riders,
+            "delivered": n_delivered,
+            "drills": drill_num,
+            "riders_used": riders_used,
+            "riders_saved_by_regions": riders_saved_by_regions,
+            "reward": episode_score,
+            "n_or": len(or_regs),
+            "n_sr": len(sr_regs),
+            "radius": radius,
+            "accuracy": accuracy,
+            "total_dist": total_dist_traveled,
+        })
+
         last_10 = AGENT_MEMORY.get("last_10_scores", [])
         avg_last_10 = sum(last_10) / len(last_10) if last_10 else 0.0
-        
-        if len(last_10) >= 2:
-            prev_avg = sum(last_10[:-1]) / (len(last_10) - 1)
-            learning_event = "IMPROVED" if episode_score > prev_avg else "REGRESSED"
-        else:
+
+        # ── Accuracy & Performance Metrics ───────────────────────────────────
+        try:
+            orders_in_regions = sum(len(r.get("members", [])) for r in (or_regs or []))
+            region_efficiency = round(orders_in_regions / max(n_orders, 1) * 100, 1)
+        except Exception:
+            orders_in_regions = 0
+            region_efficiency = 0.0
+
+        try:
+            rider_utilization = round(riders_used / max(n_riders, 1) * 100, 1)
+        except Exception:
+            rider_utilization = 0.0
+
+        try:
+            route_opt_score = round(riders_saved_by_regions / max(baseline_riders, 1) * 100, 1)
+        except Exception:
+            route_opt_score = 0.0
+
+        try:
+            drill_eff_score = round(100.0 / max(drill_num, 1), 1)
+        except Exception:
+            drill_eff_score = 0.0
+
+        # Agent confidence score = reward * 100
+        agent_confidence = round(episode_score * 100, 1)
+
+        # ── Region Statistics ─────────────────────────────────────────────────
+        try:
+            shops_in_sr = sum(len(r.get("members", [])) for r in (sr_regs or []))
+            avg_orders_per_region = round(orders_in_regions / max(len(or_regs), 1), 1) if or_regs else 0.0
+            avg_shops_per_region  = round(shops_in_sr / max(len(sr_regs), 1), 1)       if sr_regs else 0.0
+        except Exception:
+            shops_in_sr = 0
+            avg_orders_per_region = 0.0
+            avg_shops_per_region  = 0.0
+
+        # ── Rider Statistics ──────────────────────────────────────────────────
+        try:
+            avg_riders_per_drill = round(_actual_riders_total / max(drill_num, 1), 1)
+            orders_per_active_rider = round(n_delivered / max(riders_used, 1), 2)
+            avg_dist_per_rider = round(total_dist_traveled / max(_actual_riders_total, 1), 2)
+        except Exception:
+            avg_riders_per_drill = 0.0
+            orders_per_active_rider = 0.0
+            avg_dist_per_rider = 0.0
+
+        # ── Agent Learning Context ────────────────────────────────────────────
+        try:
+            best_score_ever = round(AGENT_MEMORY.get("best_score", episode_score), 4)
+        except Exception:
+            best_score_ever = episode_score
+
+        try:
+            if _prev_reward is None:
+                improvement_vs_last = "First run"
+            else:
+                delta = round((episode_score - _prev_reward) * 100, 1)
+                improvement_vs_last = f"+{delta}%" if delta >= 0 else f"{delta}%"
+        except Exception:
+            improvement_vs_last = "N/A"
+
+        # ── Learning Event (improved logic) ──────────────────────────────────
+        try:
+            if similar_run is not None:
+                past_avg = AGENT_MEMORY.get("last_10_scores", [])
+                past_avg_score = sum(past_avg[:-1]) / max(len(past_avg) - 1, 1) if len(past_avg) > 1 else 0.0
+                if episode_score > past_avg_score:
+                    learning_event = "IMPROVED"
+                elif episode_score < past_avg_score:
+                    learning_event = "REGRESSED"
+                else:
+                    learning_event = "RECALL"
+            else:
+                learning_event = "LEARNING"
+        except Exception:
             learning_event = "LEARNING"
 
-        bounds = get_city_km_bounds(city)
-        W, H = bounds["width"], bounds["height"]
-        avg_city_dist = math.sqrt(W*W + H*H) / 3.0
-        baseline_dist = n_orders * avg_city_dist
-        dist_saved = max(0.0, baseline_dist - total_dist_traveled)
-        sav = compute_savings(dist_saved, riders_saved, riders_used, n_delivered)
-
+        # ── Stats Rows (6 labeled sections) ───────────────────────────────────
         stats_rows = [
-            ["Difficulty", DIFFICULTY_LABELS.get(difficulty, difficulty)],
-            ["City", city],
-            ["Orders Total", str(n_orders)],
-            ["Orders Delivered", str(n_delivered)],
-            ["Accuracy", str(accuracy) + "%"],
-            ["Riders Input", str(n_riders)],
-            ["Riders Used", str(riders_used)],
-            ["Riders Saved", str(riders_saved)],
+            # --- MISSION SUMMARY ---
+            ["--- MISSION SUMMARY ---", "---"],
+            ["Difficulty",              DIFFICULTY_LABELS.get(difficulty, difficulty)],
+            ["City",                   city],
+            ["Orders Total",           str(n_orders)],
+            ["Orders Delivered",       str(n_delivered)],
+            ["Number of Drills",       str(drill_num)],
+            ["Riders Input",           str(n_riders)],
+            ["Riders Used (drill 1)",  str(riders_used)],
             ["Absolute Min Riders Needed", str(abs_riders)],
-            ["Order Regions Formed", str(len(or_regs))],
-            ["Shop Regions Formed", str(len(sr_regs))],
-            ["Region Radius Used", str(radius) + " km"],
-            ["Number of Drills", str(drill_num)],
-            ["Reward Score", str(episode_score) + " / 1.0"],
-            ["Total Reward Accumulated", str(round(raw_reward, 3))],
-            ["", ""],
-            ["--- SAVINGS ---", "---"],
-            ["Fuel Saved (liters)", str(sav["fuel_L"])],
-            ["CO2 Saved (kg)", str(sav["co2_kg"])],
-            ["Cost Saved (INR)", str(sav["cost_INR"])],
-            ["Energy Saved (MJ)", str(sav["energy_MJ"])],
-            ["Orders per Active Rider", str(sav["orders_per_rider"])],
+            ["Region Radius Used",     str(radius) + " km"],
+
+            # --- ACCURACY & PERFORMANCE ---
+            ["--- ACCURACY & PERFORMANCE ---", "---"],
+            ["Delivery Accuracy",       f"{accuracy}%"],
+            ["Region Efficiency",       f"{region_efficiency}%"],
+            ["Rider Utilization",       f"{rider_utilization}%"],
+            ["Route Optimization Score",f"{route_opt_score}%"],
+            ["Drill Efficiency Score",  f"{drill_eff_score} ({drill_num} drill{'s' if drill_num!=1 else ''})"],
+            ["Agent Confidence Score",  f"{agent_confidence}%"],
+
+            # --- REGION STATISTICS ---
+            ["--- REGION STATISTICS ---", "---"],
+            ["Order Regions Formed",    str(len(or_regs))],
+            ["Shop Regions Formed",     str(len(sr_regs))],
+            ["Orders Covered by Regions", str(orders_in_regions)],
+            ["Shops Covered by Regions",  str(shops_in_sr)],
+            ["Avg Orders per Region",   str(avg_orders_per_region)],
+            ["Avg Shops per Region",    str(avg_shops_per_region)],
+
+            # --- RIDER STATISTICS ---
+            ["--- RIDER STATISTICS ---", "---"],
+            ["Riders Saved by Optimization", str(riders_saved_by_regions)],
+            ["Total Riders Used (all drills)", str(_actual_riders_total)],
+            ["Avg Riders per Drill",    str(avg_riders_per_drill)],
+            ["Orders per Active Rider (drill 1)", str(orders_per_active_rider)],
             ["Total Distance Traveled (km)", str(round(total_dist_traveled, 2))],
-            ["", ""],
+            ["Avg Distance per Rider (km)",  str(avg_dist_per_rider)],
+
+            # --- ENVIRONMENTAL IMPACT ---
+            ["--- ENVIRONMENTAL IMPACT ---", "---"],
+            ["Note", "Motorcycle delivery, 3.5L/100km, \u20b9106/L petrol"],
+            ["Riders Saved by Regions",  str(riders_saved_by_regions)],
+            ["Fuel Saved (liters)",      str(sav["fuel_L"])],
+            ["CO2 Saved (kg)",           str(sav["co2_kg"])],
+            ["Equivalent Trees Planted", str(sav["trees"])],
+            ["Cost Saved (\u20b9 INR)",      str(sav["cost_INR"])],
+            ["Energy Saved (MJ)",        str(sav["energy_MJ"])],
+            ["Environmental Rating",     sav["env_rating"]],
+
+            # --- AGENT LEARNING ---
             ["--- AGENT LEARNING ---", "---"],
-            ["Agent Total Runs", str(AGENT_MEMORY.get("total_runs", 0))],
+            ["Agent Total Runs",        str(AGENT_MEMORY.get("total_runs", 0))],
             ["Agent Avg Score (last 10)", str(round(avg_last_10, 4))],
-            ["Learning Event", learning_event],
-            ["Region Success Rate", str(round(
-                AGENT_MEMORY.get("region_success_rate", 0)*100, 1)) + "%"],
+            ["Learning Event",          learning_event],
+            ["Region Success Rate",     str(round(
+                AGENT_MEMORY.get("region_success_rate", 0) * 100, 1)) + "%"],
+            ["Best Score Ever",         str(best_score_ever)],
+            ["Improvement vs Last Run", improvement_vs_last],
         ]
 
         shop_to_orders_dict = {i: [] for i in range(n_shops)}
@@ -649,8 +817,23 @@ def run_agent(city, n_orders, n_shops, n_riders):
         }
 
         html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
-        status = (f"Agent task complete in {drill_num} drill(s). Score: {episode_score} | "
-                  f"Accuracy: {accuracy}% | Fuel Saved: {sav['fuel_L']}L")
+        try:
+            if n_delivered >= n_orders:
+                status = (
+                    f"\u2705 All {n_orders} orders delivered in {drill_num} drill(s) | "
+                    f"Difficulty: {difficulty.upper()} | Score: {episode_score} | "
+                    f"Saved {riders_saved_by_regions} riders & {sav['fuel_L']:.1f}L fuel | "
+                    f"CO2: -{sav['co2_kg']:.1f}kg"
+                )
+            else:
+                undelivered_count = n_orders - n_delivered
+                status = (
+                    f"\u26a0\ufe0f {n_delivered}/{n_orders} orders delivered in {drill_num} drill(s) | "
+                    f"Difficulty: {difficulty.upper()} | Score: {episode_score} | "
+                    f"{undelivered_count} orders pending"
+                )
+        except Exception:
+            status = f"Agent task complete in {drill_num} drill(s). Score: {episode_score}"
 
         return (
             pd.DataFrame(stats_rows, columns=["Metric", "Value"]),

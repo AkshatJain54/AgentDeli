@@ -1,9 +1,11 @@
 {
-  "total_runs": 1,
+  "total_runs": 2,
   "difficulty_history": {
     "easy": {
-      "runs": [],
-      "avg_score": 0.0,
+      "runs": [
+        0.88
+      ],
+      "avg_score": 0.88,
       "threshold_pct": 1.0
     },
     "medium": {
@@ -30,13 +32,14 @@
       "threshold_pct": 0.2
     }
   },
-  "region_success_rate": 0.0,
+  "region_success_rate": 0.5,
   "last_10_scores": [
-    0.85
+    0.85,
+    0.88
   ],
-  "strategy": "conservative",
-  "radius_tolerance": 0.9,
-  "improvement_count": 0,
+  "strategy": "normal",
+  "radius_tolerance": 1.0,
+  "improvement_count": 1,
   "regression_count": 0,
   "runs": [
     {
@@ -57,6 +60,26 @@
       "score": 0.85,
       "accuracy": 100.0,
       "total_dist": 0.0
+    },
+    {
+      "city": "Indore",
+      "n_orders": 12,
+      "n_shops": 4,
+      "n_riders": 5,
+      "absolute_riders": 11,
+      "difficulty": "easy",
+      "radius": 1.5,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 2,
+      "riders_used": 5,
+      "riders_saved_by_regions": 2,
+      "reward": 0.88,
+      "layout_hash": "",
+      "delivered": 12,
+      "score": 0.88,
+      "accuracy": 100.0,
+      "total_dist": 5.0
     }
   ],
   "episodes": [
@@ -166,9 +189,29 @@
       "score": 0.85,
       "accuracy": 100.0,
       "total_dist": 0.0
+    },
+    {
+      "city": "Indore",
+      "n_orders": 12,
+      "n_shops": 4,
+      "n_riders": 5,
+      "absolute_riders": 11,
+      "difficulty": "easy",
+      "radius": 1.5,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 2,
+      "riders_used": 5,
+      "riders_saved_by_regions": 2,
+      "reward": 0.88,
+      "layout_hash": "",
+      "delivered": 12,
+      "score": 0.88,
+      "accuracy": 100.0,
+      "total_dist": 5.0
     }
   ],
-  "total_episodes": 9,
+  "total_episodes": 10,
   "avg_accuracy": 97.5,
   "difficulty_thresholds": {
     "easy_min_ratio": 1.0,
@@ -180,5 +223,8 @@
     "medium": 1.5,
     "hard": 2.0,
     "super_hard": 2.5
-  }
+  },
+  "best_score": 0.88,
+  "region_success_count": 1,
+  "last_reward": 0.88
 }
