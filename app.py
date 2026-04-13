@@ -485,6 +485,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
         or_regs = []
         sr_regs = []
 
+        global_rider_asgn = {}
+
         while not done and drill_num < 10 and current_orders_km:
             drill_num += 1
             
@@ -496,6 +498,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 
             or_regs = or_regs_drill
             sr_regs = sr_regs_drill
+
+            if drill_num == 1:
+                global_rider_asgn = rider_asgn
 
             # Map local -> global
             delivered_global = [current_orders_indices[i] for i in delivered_local]
@@ -621,6 +626,41 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Absolute Rider Breakdown", gen.LAST_BREAKDOWN_STRING],
         ]
 
+        shop_to_orders_dict = {i: [] for i in range(n_shops)}
+        for o, s in o2s_map.items():
+            shop_to_orders_dict[int(s)].append(int(o))
+            
+        shop_to_riders_dict = {i: [] for i in range(n_shops)}
+        rider_to_shop_dict = {i: None for i in range(n_riders)}
+        rider_to_order_dict = {i: [] for i in range(n_riders)}
+
+        for r_idx, info in global_rider_asgn.items():
+            r_idx = int(r_idx)
+            s_list = info.get("shops", [])
+            o_list = info.get("orders", [])
+            if s_list:
+                rider_to_shop_dict[r_idx] = int(s_list[0])
+                for s in s_list:
+                    if r_idx not in shop_to_riders_dict[int(s)]:
+                        shop_to_riders_dict[int(s)].append(r_idx)
+            if o_list:
+                rider_to_order_dict[r_idx] = [int(o) for o in o_list]
+                
+        sim_state = {
+            "ready": True,
+            "num_orders": n_orders,
+            "num_shops": n_shops,
+            "num_riders": n_riders,
+            "order_positions": orders_gps,
+            "shop_positions": shops_gps,
+            "rider_positions": riders_gps,
+            "order_to_shop": o2s_map,
+            "shop_to_orders": shop_to_orders_dict,
+            "shop_to_riders": shop_to_riders_dict,
+            "rider_to_shop": rider_to_shop_dict,
+            "rider_to_order": rider_to_order_dict,
+        }
+
         html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
         status = (f"Agent task complete in {drill_num} drill(s). Score: {episode_score} | "
                   f"Accuracy: {accuracy}% | Fuel Saved: {sav['fuel_L']}L")
@@ -630,6 +670,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
             abs_map_html,
             html_out[0], html_out[1], html_out[2], html_out[3], html_out[4],
             status,
+            sim_state
         )
 
     except Exception as e:
@@ -640,7 +681,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
             err_df,
             empty_drill_html("Absolute map error: " + str(e)),
             empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(), empty_drill_html(),
-            f"Error: {str(e)}"
+            f"Error: {str(e)}",
+            {"ready": False}
         )
 
 # ---- Gradio UI ----
@@ -673,10 +715,119 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
         d3 = gr.HTML(label="Drill 3")
         d4 = gr.HTML(label="Drill 4")
     d5 = gr.HTML(label="Drill 5+")
+    
+    simulation_data_state = gr.State({"ready": False})
+
+    with gr.Accordion("🔍 Entity Info Lookup", open=False):
+        with gr.Row():
+            lookup_type = gr.Radio(choices=["Order Address", "Shop", "Rider"], label="Select Entity Type", value="Order Address")
+            lookup_num = gr.Number(value=1, minimum=1, precision=0, label="Enter Number (1-based)")
+            lookup_btn = gr.Button("Look Up")
+        lookup_res = gr.Textbox(label="Result", lines=4, interactive=False)
+
+    with gr.Accordion("📏 Distance Calculator (Straight-Line)", open=False):
+        with gr.Row():
+            with gr.Column():
+                dist_from_type = gr.Radio(choices=["Order Address", "Shop", "Rider"], label="From: Entity Type", value="Order Address")
+                dist_from_num = gr.Number(value=1, minimum=1, precision=0, label="From: Number (1-based)")
+            with gr.Column():
+                dist_to_type = gr.Radio(choices=["Order Address", "Shop", "Rider"], label="To: Entity Type", value="Shop")
+                dist_to_num = gr.Number(value=1, minimum=1, precision=0, label="To: Number (1-based)")
+        dist_btn = gr.Button("Calculate Distance")
+        dist_res = gr.Textbox(label="Distance Result", lines=3, interactive=False)
+
+    def do_lookup(ent_type, ent_num, state):
+        try:
+            if not state or not state.get("ready"):
+                return "Please run the simulation first."
+            
+            ent_num = int(ent_num)
+            
+            if ent_type == "Order Address":
+                if not (1 <= ent_num <= state["num_orders"]):
+                    return f"Invalid. Enter a number between 1 and {state['num_orders']}."
+                idx = ent_num - 1
+                lat, lon = state["order_positions"][idx]
+                shop_idx = state["order_to_shop"].get(idx)
+                if shop_idx is not None:
+                    shop_str = f"#{shop_idx + 1}"
+                else:
+                    shop_str = "Unknown"
+                return f"Order Address #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nAssigned to: Shop {shop_str}"
+                
+            elif ent_type == "Shop":
+                if not (1 <= ent_num <= state["num_shops"]):
+                    return f"Invalid. Enter a number between 1 and {state['num_shops']}."
+                idx = ent_num - 1
+                lat, lon = state["shop_positions"][idx]
+                orders_list = state["shop_to_orders"].get(idx, [])
+                orders_str = str([oi + 1 for oi in orders_list])
+                riders_list = state["shop_to_riders"].get(idx, [])
+                if riders_list:
+                    riders_str = str([ri + 1 for ri in riders_list])
+                else:
+                    riders_str = "None (no riders assigned)"
+                return f"Shop #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nDelivering orders to: {orders_str}\\nRiders assigned: {riders_str}"
+                
+            elif ent_type == "Rider":
+                if not (1 <= ent_num <= state["num_riders"]):
+                    return f"Invalid. Enter a number between 1 and {state['num_riders']}."
+                idx = ent_num - 1
+                lat, lon = state["rider_positions"][idx]
+                shop_idx = state["rider_to_shop"].get(idx)
+                if shop_idx is not None:
+                    order_idx_list = state["rider_to_order"].get(idx, [])
+                    if not order_idx_list:
+                        order_str = "None"
+                    elif len(order_idx_list) == 1:
+                        order_str = f"Order Address #{order_idx_list[0] + 1}"
+                    else:
+                        order_str = "multiple orders"
+                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nAssigned to: Shop #{shop_idx + 1}\\nDelivering: {order_str}"
+                else:
+                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nStatus: Idle (not assigned to any shop or order)"
+        except Exception as e:
+            return f"Error during lookup: {str(e)}"
+
+    def do_distance_calc(ftype, fnum, ttype, tnum, state):
+        try:
+            if not state or not state.get("ready"):
+                return "Please run the simulation first."
+                
+            fnum, tnum = int(fnum), int(tnum)
+            
+            def get_lat_lon(etype, enum, state):
+                if etype == "Order Address":
+                    if not (1 <= enum <= state["num_orders"]): return None
+                    return state["order_positions"][enum - 1]
+                elif etype == "Shop":
+                    if not (1 <= enum <= state["num_shops"]): return None
+                    return state["shop_positions"][enum - 1]
+                elif etype == "Rider":
+                    if not (1 <= enum <= state["num_riders"]): return None
+                    return state["rider_positions"][enum - 1]
+                return None
+
+            if ftype == ttype and fnum == tnum:
+                return "Same entity selected on both sides. Distance = 0.000 km."
+
+            p1 = get_lat_lon(ftype, fnum, state)
+            p2 = get_lat_lon(ttype, tnum, state)
+            
+            if p1 is None or p2 is None:
+                return "Invalid input. Check entity numbers."
+                
+            dist_km = haversine_km(p1, p2)
+            return f"{ftype} #{fnum} \u2194 {ttype} #{tnum}\\nStraight-line distance: {dist_km:.3f} km\\n({dist_km * 1000:.1f} meters)\\nNote: This is displacement (straight-line), not road distance."
+        except Exception as e:
+            return f"Error during distance calculation: {str(e)}"
+
+    lookup_btn.click(do_lookup, [lookup_type, lookup_num, simulation_data_state], [lookup_res])
+    dist_btn.click(do_distance_calc, [dist_from_type, dist_from_num, dist_to_type, dist_to_num, simulation_data_state], [dist_res])
 
     gen_btn.click(generate_map, [city_radio, n_orders_input, n_shops_input, n_riders_input], [map_html, status_box])
     run_btn.click(run_agent, [city_radio, n_orders_input, n_shops_input, n_riders_input], 
-                  [stats_table, abs_map_display, d1, d2, d3, d4, d5, status_box])
+                  [stats_table, abs_map_display, d1, d2, d3, d4, d5, status_box, simulation_data_state])
     
     demo.load(generate_map, [city_radio, n_orders_input, n_shops_input, n_riders_input], [map_html, status_box])
 
