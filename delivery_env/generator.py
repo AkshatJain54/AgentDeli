@@ -267,42 +267,90 @@ def build_regions(orders_xy, shops_xy, radius_km, o2s):
                 s2sr[s] = idx
 
         # ---- ORDER REGIONS ----
-        order_cands = generate_candidates(orders_xy, radius_km)
-        scored_order_cands = []
-        for c in order_cands:
-            source_shops = [o2s.get(o) for o in c if o in o2s]
+        try:
+            from math import radians, sin, cos, sqrt, atan2
+            def haversine(lat1, lon1, lat2, lon2):
+                R = 6371.0
+                dlat = radians(lat2 - lat1)
+                dlon = radians(lon2 - lon1)
+                a = sin(dlat / 2)**2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2)**2
+                return R * 2 * atan2(sqrt(a), sqrt(1 - a))
+                
+            order_cands_lists = []
+            n_o = len(orders_xy)
             
-            distinct_sources = set()
-            for s in source_shops:
-                if s in s2sr:
-                    distinct_sources.add(f"sr_{s2sr[s]}")
-                else:
-                    distinct_sources.add(f"solo_{s}")
+            for i in range(n_o):
+                cx, cy = orders_xy[i]
+                members = []
+                for k in range(n_o):
+                    if haversine(cx, cy, orders_xy[k][0], orders_xy[k][1]) <= radius_km + 1e-9:
+                        members.append(k)
+                if len(members) >= 2:
+                    order_cands_lists.append(members)
                     
-            if len(distinct_sources) == 1 and list(distinct_sources)[0].startswith("sr_"):
-                score = len(c) - 1
-            else:
-                score = len(c) - len(distinct_sources)
+            for i in range(n_o):
+                for j in range(i+1, n_o):
+                    if haversine(orders_xy[i][0], orders_xy[i][1], orders_xy[j][0], orders_xy[j][1]) <= 2 * radius_km + 1e-9:
+                        cx = (orders_xy[i][0] + orders_xy[j][0]) / 2.0
+                        cy = (orders_xy[i][1] + orders_xy[j][1]) / 2.0
+                        members = []
+                        for k in range(n_o):
+                            if haversine(cx, cy, orders_xy[k][0], orders_xy[k][1]) <= radius_km + 1e-9:
+                                members.append(k)
+                        if len(members) >= 2:
+                            order_cands_lists.append(members)
+                            
+            order_cands = []
+            seen = set()
+            for c in order_cands_lists:
+                c_sorted = tuple(sorted(c))
+                if c_sorted not in seen:
+                    seen.add(c_sorted)
+                    order_cands.append(list(c_sorted))
+                    
+            scored_order_cands = []
+            for c in order_cands:
+                source_shops = [o2s.get(o) for o in c if o in o2s]
                 
-            dist = internal_dist(c, orders_xy)
-            scored_order_cands.append({
-                "members": c,
-                "score": score,
-                "size": len(c),
-                "dist": dist
-            })
+                distinct_sources = set()
+                for s in source_shops:
+                    if s in s2sr:
+                        distinct_sources.add(f"sr_{s2sr[s]}")
+                    else:
+                        distinct_sources.add(f"solo_{s}")
+                        
+                if len(distinct_sources) == 1 and list(distinct_sources)[0].startswith("sr_"):
+                    score = len(c) - 1
+                else:
+                    score = len(c) - len(distinct_sources)
+                    
+                dist = 0.0
+                for idx_1 in range(len(c)):
+                    for idx_2 in range(idx_1+1, len(c)):
+                        dist += haversine(orders_xy[c[idx_1]][0], orders_xy[c[idx_1]][1], 
+                                          orders_xy[c[idx_2]][0], orders_xy[c[idx_2]][1])
+                
+                scored_order_cands.append({
+                    "members": c,
+                    "score": score,
+                    "size": len(c),
+                    "dist": dist
+                })
+                
+            scored_order_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
             
-        scored_order_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
-        
-        covered_o = set()
-        selected_order_regions = []
-        for c_dict in scored_order_cands:
-            c = c_dict["members"]
-            if not any(m in covered_o for m in c):
-                selected_order_regions.append(c)
-                covered_o.update(c)
-                
-        or_regions = format_regions(selected_order_regions, orders_xy, radius_km)
+            covered_o = set()
+            selected_order_regions = []
+            for c_dict in scored_order_cands:
+                c = c_dict["members"]
+                if not any(m in covered_o for m in c):
+                    selected_order_regions.append(c)
+                    covered_o.update(c)
+                    
+            or_regions = format_regions(selected_order_regions, orders_xy, radius_km)
+        except Exception:
+            or_regions = []
+            covered_o = set()
         
         solo_orders = [i for i in range(n_orders) if i not in covered_o]
         solo_shops = [i for i in range(n_shops) if i not in covered_s]
