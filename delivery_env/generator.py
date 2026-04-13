@@ -62,6 +62,18 @@ def euclidean_km(p1, p2):
     except Exception:
         return 0.0
 
+def get_city_km_bounds(city_name):
+    return (0.0, 10.0, 0.0, 10.0)
+
+def generate_random_positions(n, city_name):
+    bounds = get_city_km_bounds(city_name)
+    out = []
+    for _ in range(n):
+        x = random.uniform(bounds[0], bounds[1])
+        y = random.uniform(bounds[2], bounds[3])
+        out.append((x, y))
+    return out
+
 def enforce_shop_assignment(n_orders, n_shops, existing_map=None):
     try:
         if existing_map is not None:
@@ -359,6 +371,160 @@ def build_regions(orders_xy, shops_xy, radius_km, o2s):
     except Exception:
         return [], [], list(range(len(orders_xy))), list(range(len(shops_xy)))
 
+def build_circular_regions(points, radius_km):
+    try:
+        from math import radians, sin, cos, sqrt, atan2
+        def haversine(lat1, lon1, lat2, lon2):
+            R_earth = 6371
+            dlat = radians(lat2 - lat1)
+            dlon = radians(lon2 - lon1)
+            a = (sin(dlat/2)**2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon/2)**2)
+            return R_earth * 2 * atan2(sqrt(a), sqrt(1 - a))
+            
+        n = len(points)
+        cands = []
+        for i in range(n):
+            cx, cy = points[i]
+            members = [k for k in range(n) if haversine(cx, cy, points[k][0], points[k][1]) <= radius_km + 1e-9]
+            if len(members) >= 2:
+                cands.append(members)
+                
+        for i in range(n):
+            for j in range(i+1, n):
+                if haversine(points[i][0], points[i][1], points[j][0], points[j][1]) <= 2 * radius_km + 1e-9:
+                    cx = (points[i][0] + points[j][0]) / 2.0
+                    cy = (points[i][1] + points[j][1]) / 2.0
+                    members = [k for k in range(n) if haversine(cx, cy, points[k][0], points[k][1]) <= radius_km + 1e-9]
+                    if len(members) >= 2:
+                        cands.append(members)
+                        
+        seen = set()
+        unique = []
+        for c in cands:
+            sc = tuple(sorted(c))
+            if sc not in seen:
+                seen.add(sc)
+                unique.append(list(sc))
+                
+        unique.sort(key=len, reverse=True)
+        covered = set()
+        sel = []
+        for c in unique:
+            if not any(m in covered for m in c):
+                sel.append(c)
+                covered.update(c)
+                
+        out = []
+        for i, reg in enumerate(sel):
+            cx = sum(points[m][0] for m in reg) / len(reg)
+            cy = sum(points[m][1] for m in reg) / len(reg)
+            dist = 0.0
+            for idx_1 in range(len(reg)):
+                for idx_2 in range(idx_1+1, len(reg)):
+                    dist += haversine(points[reg[idx_1]][0], points[reg[idx_1]][1], 
+                                      points[reg[idx_2]][0], points[reg[idx_2]][1])
+            out.append({
+                "id": f"reg_{i}",
+                "cx": cx,
+                "cy": cy,
+                "radius": radius_km,
+                "members": sorted(list(reg)),
+                "internal_dist": dist
+            })
+        return out
+    except Exception:
+        return []
+
+def build_order_regions(order_points, order_to_shop, shop_regions, R):
+    try:
+        from math import radians, sin, cos, sqrt, atan2
+        def haversine(lat1, lon1, lat2, lon2):
+            R_earth = 6371
+            dlat = radians(lat2 - lat1)
+            dlon = radians(lon2 - lon1)
+            a = (sin(dlat/2)**2 + 
+                 cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon/2)**2)
+            return R_earth * 2 * atan2(sqrt(a), sqrt(1 - a))
+            
+        n_o = len(order_points)
+        candidates = []
+        
+        for i in range(n_o):
+            cx, cy = order_points[i]
+            members = [k for k in range(n_o) if haversine(cx, cy, order_points[k][0], order_points[k][1]) <= R + 1e-9]
+            if len(members) >= 2:
+                candidates.append(members)
+                
+        for i in range(n_o):
+            for j in range(i+1, n_o):
+                if haversine(order_points[i][0], order_points[i][1], order_points[j][0], order_points[j][1]) <= 2 * R + 1e-9:
+                    cx = (order_points[i][0] + order_points[j][0]) / 2.0
+                    cy = (order_points[i][1] + order_points[j][1]) / 2.0
+                    members = [k for k in range(n_o) if haversine(cx, cy, order_points[k][0], order_points[k][1]) <= R + 1e-9]
+                    if len(members) >= 2:
+                        candidates.append(members)
+                        
+        seen = set()
+        unique_cands = []
+        for c in candidates:
+            c_sorted = tuple(sorted(c))
+            if c_sorted not in seen:
+                seen.add(c_sorted)
+                unique_cands.append(list(c_sorted))
+                
+        scored_cands = []
+        for c in unique_cands:
+            shops = [order_to_shop.get(o) for o in c if o in order_to_shop]
+            distinct_sources = set()
+            for s in shops:
+                found = False
+                for idx, sr in enumerate(shop_regions):
+                    if s in sr:
+                        distinct_sources.add(f"sr_{idx}")
+                        found = True
+                        break
+                if not found:
+                    distinct_sources.add(f"solo_{s}")
+            
+            score = len(c) - len(distinct_sources)
+            dist = 0.0
+            for idx_1 in range(len(c)):
+                for idx_2 in range(idx_1+1, len(c)):
+                    dist += haversine(order_points[c[idx_1]][0], order_points[c[idx_1]][1], 
+                                      order_points[c[idx_2]][0], order_points[c[idx_2]][1])
+                                      
+            scored_cands.append({
+                "members": c,
+                "score": score,
+                "size": len(c),
+                "dist": dist
+            })
+            
+        scored_cands.sort(key=lambda x: (x["score"], x["size"], -x["dist"]), reverse=True)
+        
+        covered = set()
+        selected_regions = []
+        for cand in scored_cands:
+            c = cand["members"]
+            if not any(m in covered for m in c):
+                selected_regions.append(c)
+                covered.update(c)
+                
+        out_regions = []
+        for reg in selected_regions:
+            cx = sum(order_points[m][0] for m in reg) / len(reg)
+            cy = sum(order_points[m][1] for m in reg) / len(reg)
+            out_regions.append({
+                "cx": cx,
+                "cy": cy,
+                "radius": R,
+                "members": sorted(list(reg))
+            })
+            
+        return out_regions
+    except Exception:
+        pass
+    return []
 def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
     global LAST_BREAKDOWN_STRING, SHARED_O2S_MAP
     try:
@@ -368,6 +534,9 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
         SHARED_O2S_MAP = o2s
         
         or_regions, sr_regions, solo_orders, solo_shops = build_regions(orders_xy, shops_xy, 1.0, o2s)
+        
+        shop_regions_sets = [set(sr["members"]) for sr in sr_regions]
+        or_regions = build_order_regions(orders_xy, o2s, shop_regions_sets, 1.0)
         
         o2or = {}
         for i, reg in enumerate(or_regions):
@@ -471,6 +640,9 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
             o2s = o2s_map
             
         or_regions, sr_regions, solo_orders, solo_shops = build_regions(orders_xy, shops_xy, radius, o2s)
+        
+        shop_regions_sets = [set(sr["members"]) for sr in sr_regions]
+        or_regions = build_order_regions(orders_xy, o2s, shop_regions_sets, radius)
         
         o2or = {}
         for i, reg in enumerate(or_regions):
