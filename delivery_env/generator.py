@@ -1,509 +1,425 @@
-REWARD_LOG = []
 import math
 import random
-import os
 import json
-from collections import Counter
-
-_reward_log = []
-
-AGENT_MEMORY_FILE = "agent_memory.json"
+from collections import defaultdict, Counter
 
 AGENT_MEMORY = {
-  "total_runs": 0,
-  "difficulty_history": {
-    "easy":       {"runs":[], "avg_score":0.0, "threshold_pct":1.0},
-    "medium":     {"runs":[], "avg_score":0.0, "threshold_range":[0.45,0.99]},
-    "hard":       {"runs":[], "avg_score":0.0, "threshold_range":[0.20,0.45]},
-    "super_hard": {"runs":[], "avg_score":0.0, "threshold_pct":0.20}
-  },
-  "region_success_rate": 0.0,
-  "last_10_scores": [],
-  "strategy": "normal",
-  "radius_tolerance": 1.0,
-  "improvement_count": 0,
-  "regression_count": 0,
-  "last_regression_params": {}
+    "total_runs": 0,
+    "difficulty_history": {
+        "easy":       {"runs":[], "avg_score":0.0, "threshold_pct":1.0},
+        "medium":     {"runs":[], "avg_score":0.0,
+                       "threshold_range":[0.45, 0.99]},
+        "hard":       {"runs":[], "avg_score":0.0,
+                       "threshold_range":[0.20, 0.45]},
+        "super_hard": {"runs":[], "avg_score":0.0, "threshold_pct":0.20}
+    },
+    "region_success_rate": 0.0,
+    "last_10_scores": [],
+    "strategy": "normal",
+    "radius_tolerance": 1.0,
+    "improvement_count": 0,
+    "regression_count": 0
 }
 
-def load_agent_memory():
-    global AGENT_MEMORY
-    try:
-        if os.path.exists(AGENT_MEMORY_FILE):
-            with open(AGENT_MEMORY_FILE, 'r') as f:
-                data = json.load(f)
-                for k, v in data.items():
-                    if k in AGENT_MEMORY:
-                        if isinstance(v, dict) and k == "difficulty_history":
-                            for dk, dv in v.items():
-                                if dk in AGENT_MEMORY[k]:
-                                    AGENT_MEMORY[k][dk].update(dv)
-                        else:
-                            AGENT_MEMORY[k] = v
-    except Exception:
-        pass
+try:
+    with open("/app/agent_memory.json", "r") as _f:
+        _loaded = json.load(_f)
+        AGENT_MEMORY.update(_loaded)
+except Exception:
+    pass
 
-def save_agent_memory():
-    try:
-        with open(AGENT_MEMORY_FILE, 'w') as f:
-            json.dump(AGENT_MEMORY, f, indent=2)
-    except Exception:
-        pass
+_shop_to_orders = {}
+_raw_reward = 0.0
 
-# Initialize memory on module load
-load_agent_memory()
-
-def reset_rewards():
-    """Reset the reward log for a new episode."""
-    global _reward_log
-    try:
-        _reward_log = []
-    except Exception:
-        pass
+CITY_DATA = {
+    "Indore":    {"lat":22.7196,"lon":75.8577,
+                  "lat_range":(22.60,22.84),"lon_range":(75.72,75.99)},
+    "Mumbai":    {"lat":19.0760,"lon":72.8777,
+                  "lat_range":(18.89,19.27),"lon_range":(72.77,72.99)},
+    "Delhi":     {"lat":28.6139,"lon":77.2090,
+                  "lat_range":(28.40,28.88),"lon_range":(76.84,77.35)},
+    "Bengaluru": {"lat":12.9716,"lon":77.5946,
+                  "lat_range":(12.83,13.14),"lon_range":(77.46,77.75)},
+    "Chennai":   {"lat":13.0827,"lon":80.2707,
+                  "lat_range":(12.91,13.23),"lon_range":(80.17,80.33)},
+    "Hyderabad": {"lat":17.3850,"lon":78.4867,
+                  "lat_range":(17.25,17.55),"lon_range":(78.35,78.63)},
+    "Kolkata":   {"lat":22.5726,"lon":88.3639,
+                  "lat_range":(22.45,22.70),"lon_range":(88.27,88.47)},
+}
 
 def get_city_km_bounds(city):
-    bounds = {
-        "mumbai": (-15, 15, -15, 15),
-        "delhi": (-20, 20, -20, 20),
-        "bengaluru": (-18, 18, -18, 18)
-    }
-    return bounds.get(city.lower(), (-10, 10, -10, 10))
+    try:
+        dat = CITY_DATA.get(city, CITY_DATA["Indore"])
+        lat_min, lat_max = dat["lat_range"]
+        lon_min, lon_max = dat["lon_range"]
+        lat_center = dat["lat"]
+        height_km = (lat_max - lat_min) * 110.574
+        width_km = (lon_max - lon_min) * 111.32 * math.cos(math.radians(lat_center))
+        return {"width": width_km, "height": height_km}
+    except Exception:
+        return {"width": 30.0, "height": 25.0}
 
 def generate_random_positions(n, city):
-    bounds = get_city_km_bounds(city)
-    min_x, max_x, min_y, max_y = bounds
-    return [(random.uniform(min_x, max_x), random.uniform(min_y, max_y)) for _ in range(n)]
+    try:
+        dat = CITY_DATA.get(city, CITY_DATA["Indore"])
+        min_lat, max_lat = dat["lat_range"]
+        min_lon, max_lon = dat["lon_range"]
+        return [(random.uniform(min_lat, max_lat), random.uniform(min_lon, max_lon)) for _ in range(n)]
+    except Exception:
+        dat = CITY_DATA["Indore"]
+        return [(random.uniform(dat["lat_range"][0], dat["lat_range"][1]), 
+                 random.uniform(dat["lon_range"][0], dat["lon_range"][1])) for _ in range(n)]
 
 def euclidean_km(p1, p2):
     try:
         if p1 == p2:
             return 0.0001
-        return math.sqrt((p1[0] - p2[0])**2 + (p1[1] - p2[1])**2)
+        dist = math.sqrt((p1[0] - p2[0])**2 + (p1[1] - p2[1])**2)
+        return dist if dist > 0 else 0.0001
     except Exception:
         return 0.0001
 
+def assign_shops_to_orders(n_orders, n_shops):
+    try:
+        if n_shops <= 0: return {}
+        if n_orders <= 0: return {i: [] for i in range(n_shops)}
+        stoo = {i: [] for i in range(n_shops)}
+        orders = list(range(n_orders))
+        random.shuffle(orders)
+        
+        assigned = min(n_orders, n_shops)
+        for i in range(assigned):
+            stoo[i].append(orders[i])
+            
+        for o in orders[assigned:]:
+            s = random.randint(0, n_shops - 1)
+            stoo[s].append(o)
+            
+        return stoo
+    except Exception:
+        return {0: list(range(n_orders))}
+
 def build_circular_regions(points_xy, radius, min_members=2):
     try:
-        candidates = []
-        seen = set()
         n = len(points_xy)
+        candidates = []
+        if n < min_members: return candidates
+        
+        target_rad = radius * AGENT_MEMORY.get("radius_tolerance", 1.0)
+        seen = set()
         
         for i in range(n):
-            for j in range(i + 1, n):
-                p1 = points_xy[i]
-                p2 = points_xy[j]
-                if euclidean_km(p1, p2) <= 2 * radius:
-                    # Try 5 center geometries
+            for j in range(i+1, n):
+                if euclidean_km(points_xy[i], points_xy[j]) <= 2 * target_rad:
+                    p1 = points_xy[i]
+                    p2 = points_xy[j]
                     centers = [
-                        p1,
-                        p2,
+                        p1, p2,
                         ((p1[0]+p2[0])/2.0, (p1[1]+p2[1])/2.0),
                         (p1[0]*0.75 + p2[0]*0.25, p1[1]*0.75 + p2[1]*0.25),
                         (p1[0]*0.25 + p2[0]*0.75, p1[1]*0.25 + p2[1]*0.75)
                     ]
-                    
                     for c in centers:
-                        members = []
-                        for k in range(n):
-                            if euclidean_km(points_xy[k], c) <= radius:
-                                members.append(k)
-                        
+                        members = [k for k in range(n) if euclidean_km(points_xy[k], c) <= target_rad]
                         if len(members) >= min_members:
-                            m_tuple = tuple(sorted(members))
-                            if m_tuple not in seen:
-                                seen.add(m_tuple)
-                                cx = sum(points_xy[m][0] for m in members) / max(len(members), 1)
-                                cy = sum(points_xy[m][1] for m in members) / max(len(members), 1)
+                            mset = frozenset(members)
+                            if mset not in seen:
+                                seen.add(mset)
+                                cx = sum(points_xy[m][0] for m in members) / max(1, len(members))
+                                cy = sum(points_xy[m][1] for m in members) / max(1, len(members))
                                 candidates.append({
-                                    "cx": cx, "cy": cy, 
-                                    "radius": radius, 
-                                    "members": list(members)
+                                    "cx": cx, "cy": cy,
+                                    "radius": target_rad,
+                                    "members": members
                                 })
         return candidates
     except Exception:
         return []
 
-def assign_shops_to_orders(n_orders, n_shops):
+def select_regions(candidates, n_points):
     try:
-        if n_shops == 0:
-            return {}
-        if n_orders == 0:
-            return {i: [] for i in range(n_shops)}
-            
-        shop_to_orders = {i: [] for i in range(n_shops)}
-        
-        n_assigned = min(n_orders, n_shops)
-        all_orders = list(range(n_orders))
-        random.shuffle(all_orders)
-        
-        for i in range(n_assigned):
-            shop_to_orders[i].append(all_orders[i])
-            
-        for o in all_orders[n_assigned:]:
-            s = random.randint(0, n_assigned - 1)
-            shop_to_orders[s].append(o)
-            
-        return shop_to_orders
+        candidates_sorted = sorted(candidates, key=lambda c: len(c["members"]), reverse=True)
+        selected = []
+        assigned = set()
+        for cand in candidates_sorted:
+            if not set(cand["members"]) & assigned:
+                selected.append(cand)
+                assigned.update(cand["members"])
+        solo = [i for i in range(n_points) if i not in assigned]
+        return selected, solo
     except Exception:
-        return {0: list(range(n_orders))}
-
-def compute_order_region_efficiency(or_cand, shop_to_orders, order_to_shop, shop_candidates):
-    try:
-        members = or_cand["members"]
-        shops_serving = list(set(
-            order_to_shop.get(o, -1) for o in members 
-            if order_to_shop.get(o, -1) >= 0))
-        
-        if not shops_serving:
-            return 0
-            
-        shop_counts = Counter(order_to_shop.get(o, -1) for o in members)
-        max_from_one_shop = max(shop_counts.values()) if shop_counts else 0
-        
-        riders_saved_case1 = max_from_one_shop - 1 if max_from_one_shop > 1 else 0
-        
-        riders_saved_case2 = 0
-        for sc in shop_candidates:
-            sc_members = set(sc["members"])
-            if set(shops_serving) <= sc_members:
-                riders_saved_case2 = len(shops_serving) - 1
-                break
-                
-        return max(riders_saved_case1, riders_saved_case2)
-    except Exception:
-        return 0
-
-def saves_riders(shop_members, orders_served, order_to_or_idx):
-    try:
-        if len(shop_members) < 2:
-            return False
-        or_indices = set(order_to_or_idx.get(o, -1) for o in orders_served)
-        if len(or_indices) == 1:
-            return len(shop_members) > 1
-        return False
-    except Exception:
-        return False
-
-def make_sub_region(point_indices, radius, points_xy):
-    try:
-        if len(point_indices) < 2:
-            return None
-        pts = [points_xy[i] for i in point_indices]
-        cx = sum(p[0] for p in pts) / max(len(pts), 1)
-        cy = sum(p[1] for p in pts) / max(len(pts), 1)
-        if all(euclidean_km(p, (cx, cy)) <= radius * 1.1 for p in pts):
-            return {
-                "cx": cx, "cy": cy,
-                "radius": radius,
-                "members": sorted(point_indices)
-            }
-        return None
-    except Exception:
-        return None
-
-def resolve_region_conflicts(order_candidates, shop_candidates, order_to_shop, shop_to_orders, n_orders, n_shops, points_xy):
-    try:
-        order_candidates_sorted = sorted(
-            order_candidates,
-            key=lambda c: (len(c["members"]), compute_order_region_efficiency(c, shop_to_orders, order_to_shop, shop_candidates)),
-            reverse=True
-        )
-        
-        assigned_orders = set()
-        final_or = []
-        
-        for cand in order_candidates_sorted:
-            members = set(cand["members"])
-            conflict = members & assigned_orders
-            
-            if not conflict:
-                efficiency = compute_order_region_efficiency(cand, shop_to_orders, order_to_shop, shop_candidates)
-                if efficiency > 0:
-                    final_or.append(cand)
-                    assigned_orders |= members
-            else:
-                remaining = members - assigned_orders
-                if len(remaining) >= 2:
-                    sub_cand = make_sub_region(list(remaining), cand["radius"], points_xy)
-                    if sub_cand:
-                        efficiency = compute_order_region_efficiency(sub_cand, shop_to_orders, order_to_shop, shop_candidates)
-                        if efficiency > 0:
-                            final_or.append(sub_cand)
-                            assigned_orders |= remaining
-                            
-        solo_orders = [i for i in range(n_orders) if i not in assigned_orders]
-        
-        order_to_or_idx = {}
-        for idx, region in enumerate(final_or):
-            for o in region["members"]:
-                order_to_or_idx[o] = idx
-        for o in solo_orders:
-            order_to_or_idx[o] = -1
-            
-        valid_sr_candidates = []
-        for sc in shop_candidates:
-            shops = sc["members"]
-            orders_served = []
-            for s in shops:
-                orders_served.extend(shop_to_orders.get(s, []))
-                
-            if not orders_served:
-                valid_sr_candidates.append(sc)
-                continue
-                
-            or_indices = set(order_to_or_idx.get(o, -1) for o in orders_served)
-            if len(or_indices) == 1:
-                valid_sr_candidates.append(sc)
-                
-        valid_sr_candidates.sort(key=lambda c: len(c["members"]), reverse=True)
-        
-        assigned_shops = set()
-        final_sr = []
-        
-        for sc in valid_sr_candidates:
-            members = set(sc["members"])
-            if not (members & assigned_shops):
-                orders_served = []
-                for s in members:
-                    orders_served.extend(shop_to_orders.get(s, []))
-                if saves_riders(members, orders_served, order_to_or_idx):
-                    final_sr.append(sc)
-                    assigned_shops |= members
-                    
-        solo_shops = [i for i in range(n_shops) if i not in assigned_shops]
-        
-        return final_or, final_sr, solo_orders, solo_shops
-    except Exception:
-        return [], [], list(range(n_orders)), list(range(n_shops))
+        return [], list(range(n_points))
 
 def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
     try:
-        n_orders = len(orders_xy)
-        n_shops = len(shops_xy)
+        global _shop_to_orders
+        n_orders = max(1, len(orders_xy))
+        n_shops = max(1, len(shops_xy))
         
-        seed = int(sum(sum(p) for p in orders_xy) * 1000) if orders_xy else 42
-        old_state = random.getstate()
-        random.seed(seed)
-        shop_to_orders = assign_shops_to_orders(n_orders, n_shops)
-        random.setstate(old_state)
-        
+        _shop_to_orders = assign_shops_to_orders(len(orders_xy), len(shops_xy))
         order_to_shop = {}
-        for s, orders in shop_to_orders.items():
-            for o in orders:
+        for s, ords in _shop_to_orders.items():
+            for o in ords:
                 order_to_shop[o] = s
                 
-        order_candidates = build_circular_regions(orders_xy, radius)
-        shop_candidates = build_circular_regions(shops_xy, radius)
+        or_cands = build_circular_regions(orders_xy, 1.0)
+        sr_cands = build_circular_regions(shops_xy, 1.0)
         
-        final_or, final_sr, solo_orders, solo_shops = resolve_region_conflicts(
-            order_candidates, shop_candidates, order_to_shop, shop_to_orders, n_orders, n_shops, orders_xy
-        )
+        valid_or = []
+        for cand in or_cands:
+            shops_serving = set(order_to_shop.get(o, -1) for o in cand["members"])
+            
+            case_a_eff = 0
+            for sr in sr_cands:
+                if shops_serving.issubset(set(sr["members"])):
+                    case_a_eff = len(shops_serving) - 1
+                    break
+                    
+            shop_counts = Counter(order_to_shop.get(o, -1) for o in cand["members"])
+            case_b_eff = 0
+            if shop_counts:
+                max_from_one = max(shop_counts.values())
+                case_b_eff = max_from_one - 1
+                
+            eff = max(case_a_eff, case_b_eff)
+            if eff > 0:
+                cand["efficiency"] = eff
+                valid_or.append(cand)
+                
+        valid_or.sort(key=lambda c: c.get("efficiency", 0), reverse=True)
+        final_or = []
+        assigned_orders = set()
+        for cand in valid_or:
+            if not set(cand["members"]) & assigned_orders:
+                final_or.append(cand)
+                assigned_orders.update(cand["members"])
+                
+        solo_orders = [o for o in range(len(orders_xy)) if o not in assigned_orders]
+        order_to_or_idx = {o: i for i, reg in enumerate(final_or) for o in reg["members"]}
+        
+        valid_sr = []
+        for cand in sr_cands:
+            shops = cand["members"]
+            orders_served = []
+            for s in shops:
+                orders_served.extend(_shop_to_orders.get(s, []))
+                
+            or_indices = set(order_to_or_idx.get(o, -1) for o in orders_served)
+            if len(or_indices) == 1 or len(or_indices) == 0:
+                eff = len(shops) - 1
+                if eff > 0:
+                    cand["efficiency"] = eff
+                    valid_sr.append(cand)
+                    
+        valid_sr.sort(key=lambda c: c.get("efficiency", 0), reverse=True)
+        final_sr = []
+        assigned_shops = set()
+        for cand in valid_sr:
+            if not set(cand["members"]) & assigned_shops:
+                final_sr.append(cand)
+                assigned_shops.update(cand["members"])
+                
+        solo_shops = [s for s in range(len(shops_xy)) if s not in assigned_shops]
         
         abs_riders = 0
-        order_locations = {}
-        for idx, reg in enumerate(final_or):
-            for o in reg["members"]:
-                order_locations[o] = f"or_{idx}"
-        for o in solo_orders:
-            order_locations[o] = f"solo_{o}"
+        
+        for sr in final_sr:
+            orders_served = []
+            for s in sr["members"]:
+                orders_served.extend(_shop_to_orders.get(s, []))
             
-        for idx, reg in enumerate(final_sr):
-            destinations = set()
-            for s in reg["members"]:
-                for o in shop_to_orders.get(s, []):
-                    destinations.add(order_locations.get(o))
-            abs_riders += len(destinations)
+            dest = set()
+            for o in orders_served:
+                dest.add(order_to_or_idx.get(o, -1))
+            abs_riders += sum(1 for d in dest if d >= 0)
             
+            for o in orders_served:
+                if order_to_or_idx.get(o, -1) == -1:
+                    abs_riders += 1
+                    
         for s in solo_shops:
-            destinations = set()
-            for o in shop_to_orders.get(s, []):
-                destinations.add(order_locations.get(o))
-            abs_riders += len(destinations)
+            orders_served = _shop_to_orders.get(s, [])
+            dest = set()
+            for o in orders_served:
+                dest.add(order_to_or_idx.get(o, -1))
+            abs_riders += sum(1 for d in dest if d >= 0)
             
-        return max(1, abs_riders), final_or, final_sr, solo_orders, solo_shops
+            for o in orders_served:
+                if order_to_or_idx.get(o, -1) == -1:
+                    abs_riders += 1
+                    
+        return max(abs_riders, 1), final_or, final_sr, solo_orders, solo_shops
     except Exception:
         return 1, [], [], list(range(len(orders_xy))), list(range(len(shops_xy)))
 
+def decide_difficulty(n_riders, abs_riders):
+    try:
+        ratio = n_riders / max(abs_riders, 1)
+        easy_t = AGENT_MEMORY["difficulty_history"]["easy"]["threshold_pct"]
+        med_lo, med_hi = AGENT_MEMORY["difficulty_history"]["medium"]["threshold_range"]
+        hard_lo, hard_hi = AGENT_MEMORY["difficulty_history"]["hard"]["threshold_range"]
+        
+        if ratio >= easy_t:    return ("easy", 1.0)
+        elif ratio >= med_lo:  return ("medium", 1.5)
+        elif ratio >= hard_lo: return ("hard", 2.0)
+        else:                  return ("super_hard", 2.5)
+    except Exception:
+        return ("easy", 1.0)
+
 def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
     try:
-        n_orders = len(orders_xy)
-        n_shops = len(shops_xy)
-        n_riders = len(riders_xy)
+        global _shop_to_orders, _raw_reward
         
         shop_to_orders = context.get("shop_to_orders")
         if not shop_to_orders:
-            shop_to_orders = assign_shops_to_orders(n_orders, n_shops)
-            context["shop_to_orders"] = shop_to_orders
-            
+            if _shop_to_orders:
+                shop_to_orders = _shop_to_orders
+            else:
+                shop_to_orders = assign_shops_to_orders(len(orders_xy), len(shops_xy))
+                
         order_to_shop = {}
-        for s, orders in shop_to_orders.items():
-            for o in orders:
+        for s, ords in shop_to_orders.items():
+            for o in ords:
                 order_to_shop[o] = s
                 
-        strat = context.get("strategy", AGENT_MEMORY.get("strategy", "normal"))
-        adj_radius = radius
-        if strat == "conservative":
-            adj_radius *= 0.9
-        elif strat == "aggressive":
-            adj_radius *= 1.1
-            
-        order_candidates = build_circular_regions(orders_xy, adj_radius)
-        shop_candidates = build_circular_regions(shops_xy, adj_radius)
+        or_cands = build_circular_regions(orders_xy, radius)
+        sr_cands = build_circular_regions(shops_xy, radius)
         
-        final_or, final_sr, solo_orders, solo_shops = resolve_region_conflicts(
-            order_candidates, shop_candidates, order_to_shop, shop_to_orders, n_orders, n_shops, orders_xy
-        )
+        or_regions, solo_orders = select_regions(or_cands, len(orders_xy))
         
-        order_locations = {}
-        for idx, reg in enumerate(final_or):
+        valid_sr = []
+        order_to_or_idx = {}
+        for i, reg in enumerate(or_regions):
             for o in reg["members"]:
-                order_locations[o] = f"or_{idx}"
-        for o in solo_orders:
-            order_locations[o] = f"solo_{o}"
-            
-        tasks = []
-        for idx, reg in enumerate(final_sr):
-            dest_map = {}
-            for s in reg["members"]:
-                for o in shop_to_orders.get(s, []):
-                    dest = order_locations.get(o)
-                    if dest not in dest_map:
-                        dest_map[dest] = []
-                    dest_map[dest].append(o)
-            for dest, ords in dest_map.items():
-                tasks.append({'orders': ords, 'handled': False})
+                order_to_or_idx[o] = i
                 
+        for cand in sr_cands:
+            orders_served = []
+            for s in cand["members"]:
+                orders_served.extend(shop_to_orders.get(s, []))
+            or_indices = set(order_to_or_idx.get(o, -1) for o in orders_served)
+            if len(or_indices) == 1 or len(or_indices) == 0:
+                valid_sr.append(cand)
+                
+        sr_regions, solo_shops = select_regions(valid_sr, len(shops_xy))
+        
+        shop_units = []
+        for sr in sr_regions:
+            orders_served = []
+            for s in sr["members"]:
+                orders_served.extend(shop_to_orders.get(s, []))
+            shop_units.append({
+                "pos": (sr["cx"], sr["cy"]),
+                "shops": sr["members"],
+                "orders": orders_served
+            })
+            
         for s in solo_shops:
-            dest_map = {}
-            for o in shop_to_orders.get(s, []):
-                dest = order_locations.get(o)
-                if dest not in dest_map:
-                    dest_map[dest] = []
-                dest_map[dest].append(o)
-            for dest, ords in dest_map.items():
-                tasks.append({'orders': ords, 'handled': False})
-                
-        unassigned_riders = list(range(n_riders))
+            shop_units.append({
+                "pos": shops_xy[s],
+                "shops": [s],
+                "orders": shop_to_orders.get(s, [])
+            })
+            
+        unassigned_units = shop_units
+        unassigned_riders = list(range(len(riders_xy)))
         rider_asgn = {}
-        delivered = []
-        undelivered = list(range(n_orders))
         
-        for task in tasks:
-            if not unassigned_riders:
-                break
-            r = unassigned_riders.pop(0)
-            rider_asgn[r] = task['orders']
-            delivered.extend(task['orders'])
-            for o in task['orders']:
-                if o in undelivered:
-                    undelivered.remove(o)
-            task['handled'] = True
-            
-        idle_riders = unassigned_riders
-        
-        drills_so_far = context.get("drill_index", 1)
-        raw_reward = 0.0
-        
-        for reg in final_or:
-            raw_reward += 0.5 + 0.1 * max(0, len(reg["members"]) - 2)
-        for reg in final_sr:
-            raw_reward += 0.5 + 0.1 * max(0, len(reg["members"]) - 2)
-            
-        raw_reward -= 0.1 * len(solo_orders)
-        raw_reward -= 0.1 * len(solo_shops)
-        
-        rejected_conflicts = max(0, len(order_candidates) - len(final_or) + len(shop_candidates) - len(final_sr))
-        raw_reward -= 0.3 * rejected_conflicts
-        
-        raw_reward += 1.0 * len(delivered)
-        for r, orders in rider_asgn.items():
-            if len(orders) >= 3:
-                raw_reward += 0.3
+        while unassigned_units and unassigned_riders:
+            preferences = {}
+            for u_idx, unit in enumerate(unassigned_units):
+                sorted_riders = sorted(unassigned_riders, key=lambda r: euclidean_km(unit["pos"], riders_xy[r]))
+                preferences[u_idx] = sorted_riders
                 
-        raw_reward -= 0.5 * len(undelivered)
-        raw_reward -= 0.2 * len(idle_riders)
-        
-        if drills_so_far == 1 and not undelivered:
-            raw_reward += 0.5
+            claimed = defaultdict(list)
+            for u_idx in range(len(unassigned_units)):
+                if preferences[u_idx]:
+                    claimed[preferences[u_idx][0]].append(u_idx)
+                    
+            assigned_this_round = set()
+            for rider, wanting in claimed.items():
+                if len(wanting) == 1:
+                    u_idx = wanting[0]
+                    u = unassigned_units[u_idx]
+                    rider_asgn[rider] = {"shops": u["shops"], "orders": u["orders"]}
+                    assigned_this_round.add(u_idx)
+                    unassigned_riders.remove(rider)
+                else:
+                    def worst_2nd(u_idx):
+                        prefs = preferences[u_idx]
+                        if len(prefs) >= 2:
+                            return euclidean_km(unassigned_units[u_idx]["pos"], riders_xy[prefs[1]])
+                        return float("inf")
+                    winner = max(wanting, key=worst_2nd)
+                    u = unassigned_units[winner]
+                    rider_asgn[rider] = {"shops": u["shops"], "orders": u["orders"]}
+                    assigned_this_round.add(winner)
+                    unassigned_riders.remove(rider)
+                    
+            for u_idx in sorted(assigned_this_round, reverse=True):
+                unassigned_units.pop(u_idx)
+                
+        delivered_set = set()
+        for idx, info in rider_asgn.items():
+            delivered_set.update(info["orders"])
             
-        normalized = (math.tanh(raw_reward / 10.0) + 1.0) / 2.0
-        delivery_score = (len(delivered) / max(n_orders, 1)) * 0.45
-        riders_saved = max(0, n_orders - len(tasks))
-        efficiency_score = (riders_saved / max(n_riders, 1)) * 0.15
-        drill_fact = max(0, 1.0 - (drills_so_far - 1.0) * 0.08) * 0.15
-        reward_comp = normalized * 0.25
-        episode_score = round(delivery_score + efficiency_score + drill_fact + reward_comp, 4)
+        delivered = list(delivered_set)
+        undelivered = [o for o in range(len(orders_xy)) if o not in delivered_set]
+        idle_riders = [r for r in range(len(riders_xy)) if r not in rider_asgn]
         
-        context["latest_score"] = episode_score
-
-        _reward_log.append(raw_reward)
+        _raw_reward += len(delivered) * 1.0
+        _raw_reward -= len(undelivered) * 0.5
+        _raw_reward -= len(idle_riders) * 0.2 * len(or_regions)
         
-        orders_in_regions = sum(len(reg["members"]) for reg in final_or)
-        if orders_in_regions > 0:
-            delivered_in_regions = sum(1 for reg in final_or for o in reg["members"] if o in delivered)
-            rate = delivered_in_regions / max(orders_in_regions, 1)
-            old_rate = AGENT_MEMORY.get("region_success_rate", 0.0)
-            AGENT_MEMORY["region_success_rate"] = old_rate * 0.8 + rate * 0.2
-            save_agent_memory()
-            
-        return delivered, undelivered, rider_asgn, idle_riders, final_or, final_sr
+        return delivered, undelivered, rider_asgn, idle_riders, or_regions, sr_regions
     except Exception:
         return [], list(range(len(orders_xy))), {}, list(range(len(riders_xy))), [], []
 
-def decide_difficulty(n_riders, abs_riders):
-    try:
-        if n_riders >= abs_riders:
-            diff = "easy"
-            score = 1.0
-        elif n_riders >= abs_riders * 0.45:
-            diff = "medium"
-            score = n_riders / max(abs_riders, 1)
-        elif n_riders >= abs_riders * 0.20:
-            diff = "hard"
-            score = n_riders / max(abs_riders, 1)
-        else:
-            diff = "super_hard"
-            score = n_riders / max(abs_riders, 1)
-        return diff, score
-    except Exception:
-        return "easy", 1.0
-
 def update_agent_memory(difficulty, score):
     try:
-        AGENT_MEMORY["total_runs"] = AGENT_MEMORY.get("total_runs", 0) + 1
-        
-        dh = AGENT_MEMORY.get("difficulty_history", {})
-        if difficulty in dh:
-            runs = dh[difficulty].get("runs", [])
-            runs.append(score)
-            if len(runs) > 50:
-                runs = runs[-50:]
-            dh[difficulty]["runs"] = runs
-            dh[difficulty]["avg_score"] = sum(runs) / max(len(runs), 1)
+        AGENT_MEMORY["total_runs"] += 1
+        AGENT_MEMORY["last_10_scores"].append(score)
+        if len(AGENT_MEMORY["last_10_scores"]) > 10:
+            AGENT_MEMORY["last_10_scores"].pop(0)
             
-        l10 = AGENT_MEMORY.get("last_10_scores", [])
-        l10.append(score)
-        if len(l10) > 10:
-            l10.pop(0)
-        AGENT_MEMORY["last_10_scores"] = l10
-        
-        if len(l10) >= 2:
-            avg_last = sum(l10[:-1]) / max(len(l10)-1, 1)
-            if score > avg_last:
-                AGENT_MEMORY["improvement_count"] = AGENT_MEMORY.get("improvement_count", 0) + 1
+        dh = AGENT_MEMORY["difficulty_history"].get(difficulty)
+        if dh:
+            dh["runs"].append(score)
+            if len(dh["runs"]) > 20:
+                dh["runs"].pop(0)
+            avg = sum(dh["runs"]) / max(1, len(dh["runs"]))
+            dh["avg_score"] = avg
+            
+            if len(dh["runs"]) >= 5:
+                if difficulty == "easy":
+                    t = dh.get("threshold_pct", 1.0)
+                    if avg > 0.88: dh["threshold_pct"] = min(1.5, t + 0.05)
+                    if avg < 0.60: dh["threshold_pct"] = max(0.8, t - 0.05)
+                elif difficulty == "medium":
+                    rng = dh.get("threshold_range", [0.45, 0.99])
+                    if avg > 0.85: dh["threshold_range"][0] = min(rng[0] + 0.03, 0.70)
+                    if avg < 0.50: dh["threshold_range"][0] = max(rng[0] - 0.03, 0.10)
+                    
+        if len(AGENT_MEMORY["last_10_scores"]) >= 2:
+            prev_avg = sum(AGENT_MEMORY["last_10_scores"][:-1]) / (len(AGENT_MEMORY["last_10_scores"]) - 1)
+            if score > prev_avg:
+                AGENT_MEMORY["improvement_count"] += 1
             else:
-                AGENT_MEMORY["regression_count"] = AGENT_MEMORY.get("regression_count", 0) + 1
-                AGENT_MEMORY["last_regression_params"] = {"last_score": score, "difficulty": difficulty}
+                AGENT_MEMORY["regression_count"] += 1
                 
-        if len(l10) >= 3:
-            sr = AGENT_MEMORY.get("region_success_rate", 0.0)
-            if sr < 0.6:
-                AGENT_MEMORY["strategy"] = "conservative"
-            elif sr > 0.85:
-                AGENT_MEMORY["strategy"] = "aggressive"
-            else:
-                AGENT_MEMORY["strategy"] = "normal"
-                
-        save_agent_memory()
+        rsr = AGENT_MEMORY["region_success_rate"]
+        if rsr < 0.5:
+            AGENT_MEMORY["strategy"] = "conservative"
+            AGENT_MEMORY["radius_tolerance"] = 0.9
+        elif rsr > 0.85:
+            AGENT_MEMORY["strategy"] = "aggressive"
+            AGENT_MEMORY["radius_tolerance"] = 1.1
+        else:
+            AGENT_MEMORY["strategy"] = "normal"
+            AGENT_MEMORY["radius_tolerance"] = 1.0
+            
+        with open("/app/agent_memory.json", "w") as f:
+            json.dump(AGENT_MEMORY, f)
     except Exception:
         pass
