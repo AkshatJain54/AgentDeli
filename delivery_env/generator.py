@@ -58,58 +58,207 @@ def euclidean_km(p1, p2):
     except Exception:
         return 0.0
 
-def build_regions(points_xy, radius_km):
+def build_candidate_circles(points_xy, radius_km):
     try:
+        candidates = []
         n = len(points_xy)
-        adj = {i: [] for i in range(n)}
         
+        if n > 100:
+            assigned = set()
+            for i in range(n):
+                if i in assigned: continue
+                members = [j for j in range(n) if euclidean_km(points_xy[i], points_xy[j]) <= radius_km + 1e-9]
+                if len(members) >= 2:
+                    candidates.append({"center": points_xy[i], "members": members})
+                    assigned.update(members)
+            return candidates
+            
         for i in range(n):
-            for j in range(i + 1, n):
-                if euclidean_km(points_xy[i], points_xy[j]) <= radius_km + 1e-9:
-                    adj[i].append(j)
-                    adj[j].append(i)
-        
-        visited = set()
-        comps = []
+            for j in range(i+1, n):
+                if euclidean_km(points_xy[i], points_xy[j]) <= 2 * radius_km + 1e-9:
+                    cx = (points_xy[i][0] + points_xy[j][0]) / 2.0
+                    cy = (points_xy[i][1] + points_xy[j][1]) / 2.0
+                    members = [k for k in range(n) if euclidean_km((cx, cy), points_xy[k]) <= radius_km + 1e-9]
+                    if len(members) >= 2:
+                        candidates.append({"center": (cx, cy), "members": members})
+                        
         for i in range(n):
-            if i not in visited:
-                comp = []
-                q = [i]
-                visited.add(i)
-                while q:
-                    curr = q.pop(0)
-                    comp.append(curr)
-                    for nxt in adj[curr]:
-                        if nxt not in visited:
-                            visited.add(nxt)
-                            q.append(nxt)
-                comps.append(sorted(comp))
+            cx, cy = points_xy[i]
+            members = [k for k in range(n) if euclidean_km((cx, cy), points_xy[k]) <= radius_km + 1e-9]
+            if len(members) >= 2:
+                candidates.append({"center": (cx, cy), "members": members})
                 
-        candidates = [c for c in comps if len(c) >= 2]
+        return candidates
+    except Exception:
+        return []
+
+def select_regions(candidates, points_xy, radius_km):
+    try:
+        def compactness(members):
+            s = 0.0
+            for i in range(len(members)):
+                for j in range(i+1, len(members)):
+                    s += euclidean_km(points_xy[members[i]], points_xy[members[j]])
+            return s
+            
+        candidates_sorted = sorted(candidates, key=lambda c: (-len(c["members"]), compactness(c["members"])))
+        
+        selected_regions = []
+        covered_points = set()
+        
+        for cand in candidates_sorted:
+            c_members = set(cand["members"])
+            if len(c_members) >= 2 and len(c_members.intersection(covered_points)) == 0:
+                selected_regions.append(cand)
+                covered_points.update(c_members)
+                
+        n = len(points_xy)
+        standalone = [i for i in range(n) if i not in covered_points]
         
         final_regions = []
-        assigned = set()
-        for c in candidates:
-            assigned.update(c)
-            cx = sum(points_xy[i][0] for i in c) / len(c)
-            cy = sum(points_xy[i][1] for i in c) / len(c)
+        for r in selected_regions:
+            members = sorted(list(r["members"]))
+            cx = sum(points_xy[m][0] for m in members) / len(members)
+            cy = sum(points_xy[m][1] for m in members) / len(members)
             final_regions.append({
                 "cx": cx,
                 "cy": cy,
                 "radius": radius_km,
-                "members": c
+                "members": members
             })
             
-        standalone = [i for i in range(n) if i not in assigned]
         return final_regions, standalone
     except Exception:
         return [], list(range(len(points_xy)))
 
-def build_order_regions(orders_xy, radius):
-    return build_regions(orders_xy, radius)
-
-def build_shop_regions(shops_xy, radius):
-    return build_regions(shops_xy, radius)
+def cross_validate_regions(order_regions, shop_regions, standalone_orders, standalone_shops, shop_to_orders, orders_xy, shops_xy, radius_km):
+    try:
+        o2or = {}
+        for i, reg in enumerate(order_regions):
+            for o in reg["members"]:
+                o2or[o] = i
+                
+        for sr in shop_regions:
+            or_destinations = set()
+            for s in sr["members"]:
+                for o in shop_to_orders.get(s, []):
+                    if o in o2or:
+                        or_destinations.add(o2or[o])
+                        
+            or_list = list(or_destinations)
+            merged_something = True
+            while merged_something and len(or_list) >= 2:
+                merged_something = False
+                for i in range(len(or_list)):
+                    for j in range(i+1, len(or_list)):
+                        r1 = or_list[i]
+                        r2 = or_list[j]
+                        if r1 == -1 or r2 == -1: continue
+                        
+                        m1 = order_regions[r1]["members"]
+                        m2 = order_regions[r2]["members"]
+                        combined_members = m1 + m2
+                        
+                        def can_fit_in_circle(members):
+                            for mi in members:
+                                for mj in members:
+                                    cx = (orders_xy[mi][0] + orders_xy[mj][0]) / 2.0
+                                    cy = (orders_xy[mi][1] + orders_xy[mj][1]) / 2.0
+                                    if all(euclidean_km((cx, cy), orders_xy[mk]) <= radius_km + 1e-9 for mk in members):
+                                        return True
+                            return False
+                            
+                        if can_fit_in_circle(combined_members):
+                            order_regions[r1]["members"] = sorted(combined_members)
+                            order_regions[r1]["cx"] = sum(orders_xy[m][0] for m in combined_members) / len(combined_members)
+                            order_regions[r1]["cy"] = sum(orders_xy[m][1] for m in combined_members) / len(combined_members)
+                            
+                            order_regions[r2]["members"] = []
+                            for m in combined_members:
+                                o2or[m] = r1
+                                
+                            or_list[j] = -1
+                            merged_something = True
+                            break
+                    if merged_something:
+                        break
+                or_list = [x for x in or_list if x != -1]
+                
+        new_order_regions = []
+        new_o2or = {}
+        for r in order_regions:
+            if r["members"]:
+                new_idx = len(new_order_regions)
+                new_order_regions.append(r)
+                for o in r["members"]:
+                    new_o2or[o] = new_idx
+        order_regions = new_order_regions
+        o2or = new_o2or
+        
+        s2or = {}
+        for i, reg in enumerate(shop_regions):
+            for s in reg["members"]:
+                s2or[s] = i
+                
+        stands_to_remove = set()
+        
+        for s in standalone_shops:
+            if s in stands_to_remove: continue
+            
+            ors_supplied = set()
+            for o in shop_to_orders.get(s, []):
+                if o in o2or:
+                    ors_supplied.add(o2or[o])
+                    
+            if not ors_supplied: continue
+            
+            for s2 in range(len(shops_xy)):
+                if s == s2: continue
+                common_or = False
+                for o2 in shop_to_orders.get(s2, []):
+                    if o2 in o2or and o2or[o2] in ors_supplied:
+                        common_or = True
+                        break
+                        
+                if common_or:
+                    if euclidean_km(shops_xy[s], shops_xy[s2]) <= 2 * radius_km + 1e-9:
+                        if s2 in standalone_shops and s2 not in stands_to_remove:
+                            cx = (shops_xy[s][0] + shops_xy[s2][0]) / 2.0
+                            cy = (shops_xy[s][1] + shops_xy[s2][1]) / 2.0
+                            shop_regions.append({
+                                "cx": cx,
+                                "cy": cy,
+                                "radius": radius_km,
+                                "members": sorted([s, s2])
+                            })
+                            stands_to_remove.add(s)
+                            stands_to_remove.add(s2)
+                            break
+                        elif s2 in s2or:
+                            r_idx = s2or[s2]
+                            members = shop_regions[r_idx]["members"] + [s]
+                            
+                            def can_fit_in_circle(mems):
+                                for mi in mems:
+                                    for mj in mems:
+                                        cx = (shops_xy[mi][0] + shops_xy[mj][0]) / 2.0
+                                        cy = (shops_xy[mi][1] + shops_xy[mj][1]) / 2.0
+                                        if all(euclidean_km((cx, cy), shops_xy[mk]) <= radius_km + 1e-9 for mk in mems):
+                                            return True
+                                return False
+                                
+                            if can_fit_in_circle(members):
+                                shop_regions[r_idx]["members"] = sorted(members)
+                                shop_regions[r_idx]["cx"] = sum(shops_xy[m][0] for m in members) / len(members)
+                                shop_regions[r_idx]["cy"] = sum(shops_xy[m][1] for m in members) / len(members)
+                                stands_to_remove.add(s)
+                                s2or[s] = r_idx
+                                break
+                                
+        standalone_shops = [x for x in standalone_shops if x not in stands_to_remove]
+        return order_regions, shop_regions, standalone_orders, standalone_shops
+    except Exception:
+        return order_regions, shop_regions, standalone_orders, standalone_shops
 
 def enforce_shop_assignment(o2s_map, n_orders, n_shops):
     try:
@@ -129,6 +278,7 @@ def enforce_shop_assignment(o2s_map, n_orders, n_shops):
         shops = list(range(n_shops))
         
         random.shuffle(orders)
+        random.shuffle(shops)
         
         for i in range(n_shops):
             s2o_new[shops[i]].append(orders[i])
@@ -148,8 +298,15 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
         o2s_map = SHARED_O2S_MAP or {}
         shop_to_orders = enforce_shop_assignment(o2s_map, n_orders, n_shops)
         
-        or_regions, solo_orders = build_order_regions(orders_xy, 1.0)
-        sr_regions, solo_shops = build_shop_regions(shops_xy, 1.0)
+        oc = build_candidate_circles(orders_xy, 1.0)
+        or_regions, solo_orders = select_regions(oc, orders_xy, 1.0)
+        
+        sc = build_candidate_circles(shops_xy, 1.0)
+        sr_regions, solo_shops = select_regions(sc, shops_xy, 1.0)
+        
+        or_regions, sr_regions, solo_orders, solo_shops = cross_validate_regions(
+            or_regions, sr_regions, solo_orders, solo_shops, shop_to_orders, orders_xy, shops_xy, 1.0
+        )
         
         o2or = {}
         for i, reg in enumerate(or_regions):
@@ -218,8 +375,15 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         o2s_map = context.get("o2s_map", {})
         shop_to_orders = enforce_shop_assignment(o2s_map, n_orders, n_shops)
         
-        or_regions, solo_orders = build_order_regions(orders_xy, radius)
-        sr_regions, solo_shops = build_shop_regions(shops_xy, radius)
+        oc = build_candidate_circles(orders_xy, radius)
+        or_regions, solo_orders = select_regions(oc, orders_xy, radius)
+        
+        sc = build_candidate_circles(shops_xy, radius)
+        sr_regions, solo_shops = select_regions(sc, shops_xy, radius)
+        
+        or_regions, sr_regions, solo_orders, solo_shops = cross_validate_regions(
+            or_regions, sr_regions, solo_orders, solo_shops, shop_to_orders, orders_xy, shops_xy, radius
+        )
         
         o2or = {}
         for i, reg in enumerate(or_regions):
