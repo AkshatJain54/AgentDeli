@@ -128,10 +128,14 @@ def build_circular_regions(points_xy, radius, min_members=2):
                                 seen.add(mset)
                                 cx = sum(points_xy[m][0] for m in members) / max(1, len(members))
                                 cy = sum(points_xy[m][1] for m in members) / max(1, len(members))
+                                
+                                p_sum = sum(euclidean_km(points_xy[m1], points_xy[m2]) for m1 in members for m2 in members if m1 < m2)
+                                
                                 candidates.append({
                                     "cx": cx, "cy": cy,
                                     "radius": target_rad,
-                                    "members": members
+                                    "members": members,
+                                    "pairwise_dist": p_sum
                                 })
         return candidates
     except Exception:
@@ -139,7 +143,16 @@ def build_circular_regions(points_xy, radius, min_members=2):
 
 def select_regions(candidates, n_points):
     try:
-        candidates_sorted = sorted(candidates, key=lambda c: len(c["members"]), reverse=True)
+        try:
+            candidates_sorted = sorted(candidates, key=lambda c: (
+                0 if c.get("has_match", False) else 1,
+                c.get("match_sr_dist", float('inf')) if c.get("has_match", False) else float('inf'),
+                -len(c["members"]),
+                c.get("pairwise_dist", 0)
+            ))
+        except Exception:
+            candidates_sorted = sorted(candidates, key=lambda c: len(c["members"]), reverse=True)
+            
         selected = []
         assigned = set()
         for cand in candidates_sorted:
@@ -168,34 +181,17 @@ def compute_absolute_riders(orders_xy, shops_xy, radius=1.0):
         
         valid_or = []
         for cand in or_cands:
+            cand["has_match"] = False
+            cand["match_sr_dist"] = float('inf')
             shops_serving = set(order_to_shop.get(o, -1) for o in cand["members"])
-            
-            case_a_eff = 0
             for sr in sr_cands:
-                if shops_serving.issubset(set(sr["members"])):
-                    case_a_eff = len(shops_serving) - 1
-                    break
-                    
-            shop_counts = Counter(order_to_shop.get(o, -1) for o in cand["members"])
-            case_b_eff = 0
-            if shop_counts:
-                max_from_one = max(shop_counts.values())
-                case_b_eff = max_from_one - 1
-                
-            eff = max(case_a_eff, case_b_eff)
-            if eff > 0:
-                cand["efficiency"] = eff
-                valid_or.append(cand)
-                
-        valid_or.sort(key=lambda c: c.get("efficiency", 0), reverse=True)
-        final_or = []
-        assigned_orders = set()
-        for cand in valid_or:
-            if not set(cand["members"]) & assigned_orders:
-                final_or.append(cand)
-                assigned_orders.update(cand["members"])
-                
-        solo_orders = [o for o in range(len(orders_xy)) if o not in assigned_orders]
+                if set(sr["members"]).intersection(shops_serving):
+                    cand["has_match"] = True
+                    dist = euclidean_km((sr["cx"], sr["cy"]), (cand["cx"], cand["cy"]))
+                    if dist < cand["match_sr_dist"]:
+                        cand["match_sr_dist"] = dist
+                        
+        final_or, solo_orders = select_regions(or_cands, len(orders_xy))
         order_to_or_idx = {o: i for i, reg in enumerate(final_or) for o in reg["members"]}
         
         valid_sr = []
@@ -286,6 +282,17 @@ def run_delivery_drill(orders_xy, shops_xy, riders_xy, radius, context):
         or_cands = build_circular_regions(orders_xy, radius)
         sr_cands = build_circular_regions(shops_xy, radius)
         
+        for cand in or_cands:
+            cand["has_match"] = False
+            cand["match_sr_dist"] = float('inf')
+            shops_serving = set(order_to_shop.get(o, -1) for o in cand["members"])
+            for sr in sr_cands:
+                if set(sr["members"]).intersection(shops_serving):
+                    cand["has_match"] = True
+                    dist = euclidean_km((sr["cx"], sr["cy"]), (cand["cx"], cand["cy"]))
+                    if dist < cand["match_sr_dist"]:
+                        cand["match_sr_dist"] = dist
+                        
         or_regions, solo_orders = select_regions(or_cands, len(orders_xy))
         
         valid_sr = []

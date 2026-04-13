@@ -231,7 +231,7 @@ def make_absolute_map(city, abs_riders, n_orders, n_shops, orders_km, shops_km, 
              width: auto; height: auto; border: 2px solid darkgray; z-index: 9999; 
              background-color: white; opacity: 0.9; padding: 5px 15px; border-radius: 8px; font-weight: bold; text-align: center;">
              Absolute Riders Map | Minimum Riders Needed: {abs_riders}<br>
-             Orders: {n_orders} | Shops: {n_shops} | Radius: 1.0 km
+             Orders: {n_orders} | Shops: {n_shops} | OR: {len(or_regions)} | SR: {len(sr_regions)}
         </div>
         '''
         m.get_root().html.add_child(folium.Element(title_html))
