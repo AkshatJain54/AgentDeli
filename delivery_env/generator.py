@@ -598,3 +598,17 @@ def update_agent_memory(difficulty, score):
                 pass
     except Exception:
         pass
+
+def reset_rewards():
+    try:
+        AGENT_MEMORY["last_10_scores"] = []
+        AGENT_MEMORY["improvement_count"] = 0
+        AGENT_MEMORY["regression_count"] = 0
+    except Exception:
+        pass
+
+
+def get_last_breakdown():
+    global _last_breakdown
+    return _last_breakdown
+
