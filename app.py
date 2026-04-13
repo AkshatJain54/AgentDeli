@@ -734,7 +734,9 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                 dist_to_type = gr.Radio(choices=["Order Address", "Shop", "Rider"], label="To: Entity Type", value="Shop")
                 dist_to_num = gr.Number(value=1, minimum=1, precision=0, label="To: Number (1-based)")
         dist_btn = gr.Button("Calculate Distance")
-        dist_res = gr.Textbox(label="Distance Result", lines=3, interactive=False)
+        with gr.Row():
+            dist_res = gr.Textbox(label="Distance Result", lines=3, interactive=False)
+            mini_map_html = gr.HTML(value="")
 
     def do_lookup(ent_type, ent_num, state):
         try:
@@ -789,10 +791,21 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
         except Exception as e:
             return f"Error during lookup: {str(e)}"
 
+    import folium
+    from io import BytesIO
+
+    def folium_to_html(fmap):
+        try:
+            html_bytes = fmap._repr_html_()
+            # Wrap in a fixed-height div so it doesn't overflow
+            return f'<div style="height:380px; width:100%;">{html_bytes}</div>'
+        except Exception:
+            return ""
+
     def do_distance_calc(ftype, fnum, ttype, tnum, state):
         try:
             if not state or not state.get("ready"):
-                return "Please run the simulation first."
+                return "Please run the simulation first.", ""
                 
             fnum, tnum = int(fnum), int(tnum)
             
@@ -808,22 +821,101 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                     return state["rider_positions"][enum - 1]
                 return None
 
-            if ftype == ttype and fnum == tnum:
-                return "Same entity selected on both sides. Distance = 0.000 km."
-
             p1 = get_lat_lon(ftype, fnum, state)
             p2 = get_lat_lon(ttype, tnum, state)
             
             if p1 is None or p2 is None:
-                return "Invalid input. Check entity numbers."
+                return "Invalid input. Check entity numbers.", ""
                 
-            dist_km = haversine_km(p1, p2)
-            return f"{ftype} #{fnum} \u2194 {ttype} #{tnum}\\nStraight-line distance: {dist_km:.3f} km\\n({dist_km * 1000:.1f} meters)\\nNote: This is displacement (straight-line), not road distance."
+            text_result = ""
+            dist_km = 0.0
+            if ftype == ttype and fnum == tnum:
+                text_result = "Same entity selected on both sides. Distance = 0.000 km."
+            else:
+                dist_km = haversine_km(p1, p2)
+                text_result = f"{ftype} #{fnum} \u2194 {ttype} #{tnum}\\nStraight-line distance: {dist_km:.3f} km\\n({dist_km * 1000:.1f} meters)\\nNote: This is displacement (straight-line), not road distance."
+                
+            # Create the minature map
+            try:
+                import folium
+                all_lats = [p[0] for p in state["order_positions"]] + [p[0] for p in state["shop_positions"]] + [p[0] for p in state["rider_positions"]]
+                all_lons = [p[1] for p in state["order_positions"]] + [p[1] for p in state["shop_positions"]] + [p[1] for p in state["rider_positions"]]
+                
+                mid_lat = sum(all_lats) / len(all_lats) if all_lats else 0
+                mid_lon = sum(all_lons) / len(all_lons) if all_lons else 0
+                
+                fmap = folium.Map(location=[mid_lat, mid_lon], zoom_start=12, tiles="OpenStreetMap")
+                
+                # Plot all orders
+                for i, (lat, lon) in enumerate(state["order_positions"]):
+                    folium.CircleMarker(radius=4, color='#3388ff', fill=True,
+                        fill_color='#3388ff', fill_opacity=0.5, weight=1,
+                        tooltip=f"Order #{i+1}").add_to(fmap)
+                
+                # Plot all shops
+                for i, (lat, lon) in enumerate(state["shop_positions"]):
+                    folium.CircleMarker(radius=4, color='#ff8800', fill=True,
+                        fill_color='#ff8800', fill_opacity=0.5, weight=1,
+                        tooltip=f"Shop #{i+1}").add_to(fmap)
+                
+                # Plot all riders
+                for i, (lat, lon) in enumerate(state["rider_positions"]):
+                    folium.CircleMarker(radius=4, color='#22aa22', fill=True,
+                        fill_color='#22aa22', fill_opacity=0.5, weight=1,
+                        tooltip=f"Rider #{i+1}").add_to(fmap)
+
+                # Add highlighted entities
+                entities_to_highlight = [(ftype, fnum, p1)]
+                if not (ftype == ttype and fnum == tnum):
+                    entities_to_highlight.append((ttype, tnum, p2))
+                
+                for entity_type, entity_number, (lat, lon) in entities_to_highlight:
+                    folium.CircleMarker(
+                        location=[lat, lon],
+                        radius=10,
+                        color='#FFD700',
+                        fill=True,
+                        fill_color='#FFD700',
+                        fill_opacity=0.95,
+                        weight=3,
+                        tooltip=f"{entity_type} #{entity_number}"
+                    ).add_to(fmap)
+                    
+                    folium.Marker(
+                        location=[lat, lon],
+                        icon=folium.DivIcon(
+                            html=f'<div style="font-size:11px; font-weight:bold; color:#FFD700; text-shadow: 1px 1px 2px #000; white-space:nowrap;">{entity_type} #{entity_number}</div>',
+                            icon_size=(120, 20),
+                            icon_anchor=(0, 0)
+                        )
+                    ).add_to(fmap)
+
+                # Draw golden line if not same entity
+                if not (ftype == ttype and fnum == tnum):
+                    folium.PolyLine(
+                        locations=[p1, p2],
+                        color='#FFD700',
+                        weight=3,
+                        dash_array=None,
+                        tooltip=f"{dist_km:.3f} km"
+                    ).add_to(fmap)
+
+                # Fit bounds
+                if all_lats and all_lons:
+                    fmap.fit_bounds([[min(all_lats), min(all_lons)], [max(all_lats), max(all_lons)]])
+
+                map_html_str = folium_to_html(fmap)
+            except Exception as e:
+                # Map error
+                map_html_str = "<p style='color:red'>Map could not be generated.</p>"
+
+            return text_result, map_html_str
+            
         except Exception as e:
-            return f"Error during distance calculation: {str(e)}"
+            return f"Error during distance calculation: {str(e)}", "<p style='color:red'>Map could not be generated.</p>"
 
     lookup_btn.click(do_lookup, [lookup_type, lookup_num, simulation_data_state], [lookup_res])
-    dist_btn.click(do_distance_calc, [dist_from_type, dist_from_num, dist_to_type, dist_to_num, simulation_data_state], [dist_res])
+    dist_btn.click(do_distance_calc, [dist_from_type, dist_from_num, dist_to_type, dist_to_num, simulation_data_state], [dist_res, mini_map_html])
 
     gen_btn.click(generate_map, [city_radio, n_orders_input, n_shops_input, n_riders_input], [map_html, status_box])
     run_btn.click(run_agent, [city_radio, n_orders_input, n_shops_input, n_riders_input], 
