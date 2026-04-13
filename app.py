@@ -17,7 +17,6 @@ from delivery_env.generator import (
     compute_absolute_riders,
     decide_difficulty,
     run_delivery_drill,
-    reset_rewards,
     update_agent_memory,
     REWARD_LOG,
     AGENT_MEMORY
@@ -471,7 +470,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
         difficulty, radius = decide_difficulty(n_riders, abs_riders)
 
         # Phase 3: run drills
-        reset_rewards()
+        gen.reset_rewards()
         drill_htmls = []
         current_orders_km = list(orders_km)
         current_orders_indices = list(range(len(orders_km)))
@@ -755,7 +754,7 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                     shop_str = f"#{shop_idx + 1}"
                 else:
                     shop_str = "Unknown"
-                return f"Order Address #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nAssigned to: Shop {shop_str}"
+                return f"Order Address #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\nAssigned to: Shop {shop_str}"
                 
             elif ent_type == "Shop":
                 if not (1 <= ent_num <= state["num_shops"]):
@@ -769,7 +768,7 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                     riders_str = str([ri + 1 for ri in riders_list])
                 else:
                     riders_str = "None (no riders assigned)"
-                return f"Shop #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nDelivering orders to: {orders_str}\\nRiders assigned: {riders_str}"
+                return f"Shop #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\nDelivering orders to: {orders_str}\nRiders assigned: {riders_str}"
                 
             elif ent_type == "Rider":
                 if not (1 <= ent_num <= state["num_riders"]):
@@ -785,9 +784,9 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                         order_str = f"Order Address #{order_idx_list[0] + 1}"
                     else:
                         order_str = "multiple orders"
-                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nAssigned to: Shop #{shop_idx + 1}\\nDelivering: {order_str}"
+                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\nAssigned to: Shop #{shop_idx + 1}\nDelivering: {order_str}"
                 else:
-                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\\nStatus: Idle (not assigned to any shop or order)"
+                    return f"Rider #{ent_num} | Position: ({lat:.4f}, {lon:.4f})\nStatus: Idle (not assigned to any shop or order)"
         except Exception as e:
             return f"Error during lookup: {str(e)}"
 
@@ -833,7 +832,7 @@ with gr.Blocks(title="AgentDeli - Real Map") as demo:
                 text_result = "Same entity selected on both sides. Distance = 0.000 km."
             else:
                 dist_km = haversine_km(p1, p2)
-                text_result = f"{ftype} #{fnum} \u2194 {ttype} #{tnum}\\nStraight-line distance: {dist_km:.3f} km\\n({dist_km * 1000:.1f} meters)\\nNote: This is displacement (straight-line), not road distance."
+                text_result = f"{ftype} #{fnum} \u2194 {ttype} #{tnum}\nStraight-line distance: {dist_km:.3f} km\n({dist_km * 1000:.1f} meters)\nNote: This is displacement (straight-line), not road distance."
                 
             # Create the minature map
             try:
