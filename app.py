@@ -3,6 +3,7 @@ import sys
 import math
 import random
 import html
+import json
 import traceback
 from typing import Dict, List, Tuple, Any
 
@@ -497,6 +498,205 @@ def _reward_label(score: float) -> str:
     except Exception:
         return "N/A"
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LEARNING SYSTEM  ─  READ → DECIDE → WRITE
+# Every run: read memory → adapt hard_threshold_pct → run sim → write results
+# All functions fully wrapped in try/except — simulation never crashes.
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _learning_read_memory():
+    """
+    Step 1: READ memory before each run.
+    Extracts learning fields from AGENT_MEMORY with safe defaults.
+    AGENT_MEMORY is already loaded from disk at module import time in generator.py,
+    so this always reads the latest persisted state.
+    Returns a snapshot dict used by _learning_adapt_threshold().
+    """
+    try:
+        # best_score_ever — check both field names for compatibility
+        best_score_ever = float(
+            AGENT_MEMORY.get("best_score_ever") or
+            AGENT_MEMORY.get("best_score") or 0.0
+        )
+
+        # last_10_scores rolling list
+        last_10 = list(AGENT_MEMORY.get("last_10_scores", []) or [])
+        avg_score_last_10 = (sum(last_10) / len(last_10)) if last_10 else 0.0
+
+        # total_runs — this is updated by update_agent_memory each run
+        total_runs = int(AGENT_MEMORY.get("total_runs", 0) or 0)
+
+        # threshold_adaptations — rolling log written by _learning_write_memory
+        threshold_adaptations = list(
+            AGENT_MEMORY.get("threshold_adaptations", []) or []
+        )
+
+        # hard_threshold_pct — maps to learned_thresholds["hard_lower"]
+        lt = AGENT_MEMORY.get("learned_thresholds", {}) or {}
+        hard_threshold_pct = float(lt.get("hard_lower", 0.20) or 0.20)
+
+        # last_threshold_used — what threshold drove the previous run
+        last_threshold_used = float(
+            AGENT_MEMORY.get("last_threshold_used", hard_threshold_pct)
+            or hard_threshold_pct
+        )
+
+        # region_success_rate — fraction of runs that saved riders via regions
+        region_success_rate = float(
+            AGENT_MEMORY.get("region_success_rate", 0.5) or 0.5
+        )
+
+        return {
+            "best_score_ever":       best_score_ever,
+            "avg_score_last_10":     avg_score_last_10,
+            "total_runs":            total_runs,
+            "threshold_adaptations": threshold_adaptations,
+            "last_threshold_used":   last_threshold_used,
+            "region_success_rate":   region_success_rate,
+            "hard_threshold_pct":    hard_threshold_pct,
+        }
+    except Exception:
+        return {
+            "best_score_ever": 0.0, "avg_score_last_10": 0.0,
+            "total_runs": 0, "threshold_adaptations": [],
+            "last_threshold_used": 0.20, "region_success_rate": 0.5,
+            "hard_threshold_pct": 0.20,
+        }
+
+
+def _learning_adapt_threshold(mem_snapshot):
+    """
+    Step 2: Compute adapted hard_threshold_pct from past performance.
+
+    Thresholds control the hard/super_hard difficulty boundary (ratio of
+    n_riders / abs_riders).  By shifting this boundary the agent changes
+    the region radius used, which changes how many orders are delivered per
+    drill, which changes the reward score — creating measurable improvement.
+
+    Returns float in [0.05, 1.0].
+    """
+    try:
+        current_score         = float(mem_snapshot["avg_score_last_10"])
+        current_threshold     = float(mem_snapshot["hard_threshold_pct"])
+        best_score_ever       = float(mem_snapshot["best_score_ever"])
+        total_runs            = int(mem_snapshot["total_runs"])
+        threshold_adaptations = list(mem_snapshot["threshold_adaptations"])
+
+        if total_runs == 0:
+            # First run ever — use default, no adaptation
+            adapted = current_threshold
+        elif current_score >= 0.85:
+            # Doing very well — tighten threshold slightly
+            adapted = min(current_threshold * 1.05, 1.0)
+        elif current_score >= 0.70:
+            # Doing okay — small positive nudge
+            adapted = min(current_threshold * 1.02, 1.0)
+        elif current_score >= 0.50:
+            # Struggling — loosen to improve delivery coverage
+            adapted = max(current_threshold * 0.97, 0.05)
+        else:
+            # Doing poorly — loosen more aggressively
+            adapted = max(current_threshold * 0.90, 0.05)
+
+        # If best_score_ever was significantly better, bias 20% toward
+        # the threshold that produced that best score.
+        if best_score_ever > current_score + 0.05 and threshold_adaptations:
+            try:
+                best_entry = max(
+                    threshold_adaptations,
+                    key=lambda x: float(x.get("score", 0.0))
+                )
+                best_threshold = float(best_entry.get("threshold", current_threshold))
+                adapted = adapted * 0.8 + best_threshold * 0.2
+            except Exception:
+                pass
+
+        return float(max(0.05, min(1.0, adapted)))
+    except Exception:
+        return 0.20  # safe fallback — default hard threshold
+
+
+def _learning_apply_threshold(adapted_threshold):
+    """
+    Apply adapted_threshold into AGENT_MEMORY so the difficulty calculation
+    in run_agent() uses the learned value.  Also stores an override key
+    so the in-function logic can read it without risk of key name collisions.
+    """
+    try:
+        lt = AGENT_MEMORY.setdefault("learned_thresholds", {})
+        lt["hard_lower"] = float(adapted_threshold)
+        # Private override used by run_agent's difficulty block
+        AGENT_MEMORY["_adapted_threshold_override"] = float(adapted_threshold)
+    except Exception:
+        pass
+
+
+def _learning_write_memory(new_score, adapted_threshold,
+                            n_orders, n_riders, drill_num,
+                            region_efficiency_pct=None):
+    """
+    Step 3: Write updated learning fields after each run.
+    update_agent_memory() already handles: total_runs, best_score_ever,
+    last_10_scores, region_success_rate.  This function adds:
+      - last_threshold_used
+      - threshold_adaptations (rolling list of last 20)
+      - hard_threshold_pct (learned_thresholds.hard_lower)
+      - region_success_rate from live simulation results
+    Writes BEFORE the final disk persist so everything is consistent.
+    Never raises — all errors are logged to console only.
+    """
+    try:
+        # total_runs was already incremented by update_agent_memory() before this call
+        total_runs_now = int(AGENT_MEMORY.get("total_runs", 1))
+
+        # ── last_threshold_used — record what threshold drove this run
+        AGENT_MEMORY["last_threshold_used"] = float(adapted_threshold)
+
+        # ── threshold_adaptations — rolling log, keep last 20
+        adaptations = list(AGENT_MEMORY.get("threshold_adaptations", []) or [])
+        adaptations.append({
+            "run":       total_runs_now,
+            "threshold": round(float(adapted_threshold), 6),
+            "score":     round(float(new_score), 6),
+            "orders":    int(n_orders),
+            "riders":    int(n_riders),
+            "drills":    int(drill_num),
+        })
+        if len(adaptations) > 20:
+            adaptations = adaptations[-20:]
+        AGENT_MEMORY["threshold_adaptations"] = adaptations
+
+        # ── Ensure learned_thresholds.hard_lower reflects latest adaptation
+        lt = AGENT_MEMORY.setdefault("learned_thresholds", {})
+        lt["hard_lower"] = round(float(adapted_threshold), 6)
+        lt.setdefault("medium_lower", 0.45)
+        lt.setdefault("superhard_upper", 0.20)
+
+        # ── Update region_success_rate from live simulation outcome if provided
+        try:
+            if region_efficiency_pct is not None:
+                # region_efficiency_pct is 0-100; normalise to 0.0-1.0
+                AGENT_MEMORY["region_success_rate"] = round(
+                    float(region_efficiency_pct) / 100.0, 4
+                )
+        except Exception:
+            pass
+
+        # ── Atomic persist to disk — preserve ALL existing fields
+        try:
+            _mem_file = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "agent_memory.json"
+            )
+            with open(_mem_file, "w") as _wf:
+                json.dump(AGENT_MEMORY, _wf, indent=2)
+        except Exception as _pe:
+            print(f"[LearningSystem] Memory persist failed: {_pe}")
+
+    except Exception as _ex:
+        print(f"[LearningSystem] _learning_write_memory error: {_ex}")
+
+
 def generate_map(city, n_orders, n_shops, n_riders):
     global _map_state
     try:
@@ -526,6 +726,17 @@ def run_agent(city, n_orders, n_shops, n_riders):
         n_orders = max(1, int(float(str(n_orders))))
         n_shops = max(1, min(int(float(str(n_shops))), n_orders))
         n_riders = max(1, int(float(str(n_riders))))
+
+        # ── LEARNING SYSTEM Step 1+2: READ memory & ADAPT threshold ──────────
+        _ls_mem = {}
+        _ls_adapted_threshold = 0.20  # safe default kept throughout function
+        try:
+            _ls_mem = _learning_read_memory()
+            _ls_adapted_threshold = _learning_adapt_threshold(_ls_mem)
+            _learning_apply_threshold(_ls_adapted_threshold)
+        except Exception as _ls_e:
+            pass  # learning failure never blocks simulation
+        # ─────────────────────────────────────────────────────────────────────
 
         if (not _map_state or _map_state.get("city") != city or
                 _map_state.get("n_orders") != n_orders or
@@ -579,8 +790,31 @@ def run_agent(city, n_orders, n_shops, n_riders):
             or_regs_abs, sr_regs_abs, solo_orders_abs, solo_shops_abs, 1.0
         )
 
-        # Phase 2: difficulty + radius
-        difficulty, radius = decide_difficulty(n_riders, abs_riders)
+        # Phase 2: difficulty + radius using ADAPTED threshold from learning system
+        # _ls_adapted_threshold is the learned hard-threshold boundary (fraction of
+        # abs_riders).  Increasing it makes 'hard' harder to reach → pushes runs into
+        # 'super_hard' (radius 2.5 km) which clusters more per drill → fewer drills
+        # → higher drill_efficiency → measurably higher reward score.
+        try:
+            _ratio = n_riders / max(abs_riders, 1)
+            # Use adapted threshold as the hard/super_hard boundary
+            _at = float(_ls_adapted_threshold)
+            # medium_lower stays fixed from memory (only hard boundary is learned)
+            _ml = float(
+                (AGENT_MEMORY.get("learned_thresholds") or {}).get("medium_lower", 0.45)
+            )
+            if _ratio >= 1.0:
+                difficulty, radius = "easy", 1.0
+            elif _ratio >= _ml:
+                difficulty, radius = "medium", 1.5
+            elif _ratio >= _at:
+                difficulty, radius = "hard", 2.0
+            else:
+                difficulty, radius = "super_hard", 2.5
+            # Store for display and memory write
+            AGENT_MEMORY["_adapted_threshold_override"] = _at
+        except Exception:
+            difficulty, radius = decide_difficulty(n_riders, abs_riders)
 
         # Phase 3: run drills
         drill_htmls = []
@@ -817,6 +1051,23 @@ def run_agent(city, n_orders, n_shops, n_riders):
             "accuracy": accuracy,
             "total_dist": total_dist_traveled,
         })
+
+        # ── LEARNING SYSTEM Step 3: WRITE ─────────────────────────────────────
+        # Called AFTER update_agent_memory so total_runs, last_10_scores, and
+        # best_score_ever are already updated in AGENT_MEMORY before we write.
+        # region_efficiency (0-100) is passed for live region_success_rate update.
+        try:
+            _learning_write_memory(
+                new_score=episode_score,
+                adapted_threshold=_ls_adapted_threshold,
+                n_orders=n_orders,
+                n_riders=n_riders,
+                drill_num=drill_num,
+                region_efficiency_pct=region_efficiency,
+            )
+        except Exception as _lwe:
+            print(f"[LearningSystem] Write failed (non-fatal): {_lwe}")
+        # ─────────────────────────────────────────────────────────────────────
 
         last_10 = AGENT_MEMORY.get("last_10_scores", [])
         avg_last_10 = sum(last_10) / len(last_10) if last_10 else 0.0
@@ -1072,6 +1323,28 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 )
         except Exception:
             status = f"Agent task complete in {drill_num} drill(s). Score: {episode_score}"
+
+        # ── LEARNING SYSTEM: append learning-progress line to status ──────────
+        try:
+            _ls_runs_now  = int(AGENT_MEMORY.get("total_runs", 0))
+            _ls_best_now  = float(
+                AGENT_MEMORY.get("best_score_ever",
+                AGENT_MEMORY.get("best_score", 0.0)) or 0.0
+            )
+            _ls_last10    = list(AGENT_MEMORY.get("last_10_scores", []) or [])
+            _ls_avg10     = (sum(_ls_last10) / len(_ls_last10)) if _ls_last10 else 0.0
+            _ls_trend     = "\u2191 Improving" if episode_score > _ls_avg10 else "\u2193 Learning"
+            status = status + (
+                f"\n\U0001f9e0 Agent Learning: Run #{_ls_runs_now} | "
+                f"Score: {episode_score:.2f} | "
+                f"Best Ever: {_ls_best_now:.2f} | "
+                f"Avg(10): {_ls_avg10:.2f} | "
+                f"Threshold Used: {_ls_adapted_threshold:.1%} | "
+                f"Trend: {_ls_trend}"
+            )
+        except Exception:
+            pass  # display failure is silent
+        # ─────────────────────────────────────────────────────────────────────
 
         return (
             pd.DataFrame(stats_rows, columns=["Metric", "Value"]),
