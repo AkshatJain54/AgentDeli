@@ -834,8 +834,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         raw_reward = 0.0
 
-        # Bug Fix 3: track previously delivered orders and completed shops across drills
+        # Task 4 Fix: track previously delivered orders — explicitly empty before drill 1
         previously_delivered_gps = []         # GPS coords of orders delivered in prior drills
+        previously_delivered_orders = set()   # TASK 4: index set — always EMPTY before drill 1
         completed_shops = set()               # shop indices with all orders delivered
         total_delivered_so_far = set()        # global order indices delivered in all drills so far
 
@@ -865,7 +866,7 @@ def run_agent(city, n_orders, n_shops, n_riders):
             delivered_global = [current_orders_indices[i] for i in delivered_local]
             all_delivered_global.extend(delivered_global)
 
-            # Bug Fix 3: update total delivered set and completed shops
+            # Update total delivered set and completed shops
             try:
                 total_delivered_so_far.update(delivered_global)
                 # Determine completed shops: all their global orders are now delivered
@@ -878,7 +879,13 @@ def run_agent(city, n_orders, n_shops, n_riders):
             except Exception:
                 pass  # safe fallback — no crash
 
-            # Bug Fix 3: collect GPS coords of orders delivered THIS drill for future grey rendering
+            # Simple reward score tracking for app UI
+            raw_reward += len(delivered_local) * 1.0 - len(undelivered_local) * 0.5 - len(idle_rids) * 0.2
+
+            curr_riders_gps = [km_to_gps(x, y, city) for x, y in current_riders_km]
+            curr_orders_gps = [km_to_gps(x, y, city) for x, y in current_orders_km]
+
+            # TASK 4: collect GPS of orders delivered THIS drill (uses curr_orders_gps now defined above)
             try:
                 _delivered_gps_this_drill = [
                     curr_orders_gps[i] for i in delivered_local
@@ -886,12 +893,6 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 ]
             except Exception:
                 _delivered_gps_this_drill = []
-
-            # Simple reward score tracking for app UI
-            raw_reward += len(delivered_local) * 1.0 - len(undelivered_local) * 0.5 - len(idle_rids) * 0.2
-
-            curr_riders_gps = [km_to_gps(x, y, city) for x, y in current_riders_km]
-            curr_orders_gps = [km_to_gps(x, y, city) for x, y in current_orders_km]
 
             for r_idx, info in rider_asgn.items():
                 if r_idx < len(curr_riders_gps):
@@ -1005,18 +1006,12 @@ def run_agent(city, n_orders, n_shops, n_riders):
             if not current_orders_km: done = True
 
         n_delivered = len(all_delivered_global)
+        orders_total = n_orders  # alias for clarity in results panel
         accuracy = round(n_delivered / max(n_orders, 1) * 100.0, 1)
         # riders_used = number of active connections made in drill 1
         riders_used = max(1, len(global_rider_asgn))
         riders_saved = max(0, n_riders - riders_used)
-
-        # Reward formula per spec Part 6
-        delivery_rate = n_delivered / max(n_orders, 1)
-        drill_efficiency = 1.0 - (drill_num - 1) / max(drill_num, 5)
-        rider_efficiency = (1.0 - riders_used / max(n_riders, 1)) if n_riders > 0 else 0.0
-        episode_score = round(
-            delivery_rate * 0.5 + drill_efficiency * 0.3 + rider_efficiency * 0.2, 4
-        )
+        riders_input = n_riders  # alias for clarity
 
         # ── Baseline savings calculation ──────────────────────────────────────
         # Baseline: without region optimization, every order needs 1 dedicated rider
@@ -1024,55 +1019,8 @@ def run_agent(city, n_orders, n_shops, n_riders):
         riders_saved_by_regions = max(0, baseline_riders - _actual_riders_total)
         sav = compute_savings(total_dist_traveled, riders_saved_by_regions, _actual_riders_total)
 
-        # LEARNING vs RECALL detection per spec Part 6
-        similar_run = _find_similar_run(city, n_orders, n_riders)
-
-        # Capture pre-update values BEFORE update_agent_memory overwrites them
-        _prev_reward = AGENT_MEMORY.get("last_reward", None)
-        try:
-            _pre_update_best = AGENT_MEMORY.get("best_score_ever", AGENT_MEMORY.get("best_score", 0.0))
-        except Exception:
-            _pre_update_best = 0.0
-
-        update_agent_memory(difficulty, episode_score, extra={
-            "city": city,
-            "n_orders": n_orders,
-            "n_shops": n_shops,
-            "n_riders": n_riders,
-            "abs_riders": abs_riders,
-            "delivered": n_delivered,
-            "drills": drill_num,
-            "riders_used": riders_used,
-            "riders_saved_by_regions": riders_saved_by_regions,
-            "reward": episode_score,
-            "n_or": len(or_regs),
-            "n_sr": len(sr_regs),
-            "radius": radius,
-            "accuracy": accuracy,
-            "total_dist": total_dist_traveled,
-        })
-
-        # ── LEARNING SYSTEM Step 3: WRITE ─────────────────────────────────────
-        # Called AFTER update_agent_memory so total_runs, last_10_scores, and
-        # best_score_ever are already updated in AGENT_MEMORY before we write.
-        # region_efficiency (0-100) is passed for live region_success_rate update.
-        try:
-            _learning_write_memory(
-                new_score=episode_score,
-                adapted_threshold=_ls_adapted_threshold,
-                n_orders=n_orders,
-                n_riders=n_riders,
-                drill_num=drill_num,
-                region_efficiency_pct=region_efficiency,
-            )
-        except Exception as _lwe:
-            print(f"[LearningSystem] Write failed (non-fatal): {_lwe}")
-        # ─────────────────────────────────────────────────────────────────────
-
-        last_10 = AGENT_MEMORY.get("last_10_scores", [])
-        avg_last_10 = sum(last_10) / len(last_10) if last_10 else 0.0
-
-        # ── Accuracy & Performance Metrics ───────────────────────────────────
+        # ── Accuracy & Performance Metrics ────────────────────────────────────
+        # MUST be computed BEFORE reward score (reward uses route_opt_score)
         try:
             orders_in_regions = sum(len(r.get("members", [])) for r in (or_regs or []))
             region_efficiency = round(orders_in_regions / max(n_orders, 1) * 100, 1)
@@ -1095,8 +1043,92 @@ def run_agent(city, n_orders, n_shops, n_riders):
         except Exception:
             drill_eff_score = 0.0
 
+        # ── TASK 3: Compute LIVE reward score from THIS run's variables ────────
+        # CORRECT ORDER: compute from live output FIRST, then write to memory.
+        # This ensures different inputs always produce different reward scores.
+        try:
+            _live_delivery_acc = n_delivered / max(n_orders, 1)
+            _live_rider_util   = riders_used / max(n_riders, 1)
+            _live_drill_eff    = 1.0 - (drill_num - 1) / max(drill_num, 5)
+            # rider_efficiency: lower riders_used relative to n_riders = better
+            _live_rider_eff    = max(0.0, 1.0 - _live_rider_util)
+            # Use existing formula weights: delivery 50%, drill 30%, rider efficiency 20%
+            live_reward_score = round(
+                max(0.0, min(1.0,
+                    _live_delivery_acc * 0.5 +
+                    _live_drill_eff    * 0.3 +
+                    _live_rider_eff    * 0.2
+                )), 2
+            )
+        except Exception as _rse:
+            print(f"Reward score error: {_rse}")
+            live_reward_score = 0.0  # safe fallback — never a cached value
+
+        episode_score = live_reward_score  # use live value throughout
+
         # Agent confidence score = reward * 100
-        agent_confidence = round(episode_score * 100, 1)
+        agent_confidence = round(live_reward_score * 100, 1)
+
+        # LEARNING vs RECALL detection per spec Part 6
+        similar_run = _find_similar_run(city, n_orders, n_riders)
+
+        # Capture pre-update values BEFORE update_agent_memory overwrites them
+        _prev_reward = AGENT_MEMORY.get("last_reward", None)
+        try:
+            _pre_update_best = AGENT_MEMORY.get("best_score_ever", AGENT_MEMORY.get("best_score", 0.0))
+        except Exception:
+            _pre_update_best = 0.0
+
+        # ── Agent Memory: READ pre-update avg for Learning Event computation ──
+        try:
+            _pre_update_last10 = list(AGENT_MEMORY.get("last_10_scores", []) or [])
+            _pre_update_avg    = sum(_pre_update_last10) / len(_pre_update_last10) if _pre_update_last10 else 0.0
+            _pre_update_runs   = int(AGENT_MEMORY.get("total_runs", 0) or 0)
+        except Exception:
+            _pre_update_avg  = 0.0
+            _pre_update_runs = 0
+
+        update_agent_memory(difficulty, live_reward_score, extra={
+            "city": city,
+            "n_orders": n_orders,
+            "n_shops": n_shops,
+            "n_riders": n_riders,
+            "abs_riders": abs_riders,
+            "delivered": n_delivered,
+            "drills": drill_num,
+            "riders_used": riders_used,
+            "riders_saved_by_regions": riders_saved_by_regions,
+            "reward": live_reward_score,
+            "n_or": len(or_regs),
+            "n_sr": len(sr_regs),
+            "radius": radius,
+            "accuracy": accuracy,
+            "total_dist": total_dist_traveled,
+        })
+
+        # ── LEARNING SYSTEM Step 3: WRITE ─────────────────────────────────────
+        # Called AFTER update_agent_memory so total_runs, last_10_scores, and
+        # best_score_ever are already updated in AGENT_MEMORY before we write.
+        # region_efficiency (0-100) is passed for live region_success_rate update.
+        try:
+            _learning_write_memory(
+                new_score=live_reward_score,
+                adapted_threshold=_ls_adapted_threshold,
+                n_orders=n_orders,
+                n_riders=n_riders,
+                drill_num=drill_num,
+                region_efficiency_pct=region_efficiency,
+            )
+        except Exception as _lwe:
+            print(f"[LearningSystem] Write failed (non-fatal): {_lwe}")
+        # ─────────────────────────────────────────────────────────────────────
+
+        # Compute avg_last_10 from AGENT_MEMORY AFTER update (post-update value for display)
+        try:
+            _last_10_post = list(AGENT_MEMORY.get("last_10_scores", []) or [])
+            avg_last_10 = round(sum(_last_10_post) / len(_last_10_post), 2) if _last_10_post else 0.0
+        except Exception:
+            avg_last_10 = 0.0
 
         # ── Region Statistics ─────────────────────────────────────────────────
         try:
@@ -1180,73 +1212,157 @@ def run_agent(city, n_orders, n_shops, n_riders):
             hard_threshold_str = "20% of AR"
             thr_adapt_count    = "0"
 
-        # ── Stats Rows (6 labeled sections) ───────────────────────────────────
-        stats_rows = [
-            # --- MISSION SUMMARY ---
-            ["--- MISSION SUMMARY ---", "---"],
-            ["Difficulty",              DIFFICULTY_LABELS.get(difficulty, difficulty)],
-            ["City",                   city],
-            ["Orders Total",           str(n_orders)],
-            ["Orders Delivered",       str(n_delivered)],
-            ["Number of Drills",       str(drill_num)],
-            ["Riders Input",           str(n_riders)],
-            ["Riders Used (drill 1)",  str(riders_used)],
-            ["Absolute Min Riders Needed", str(abs_riders)],
-            ["Region Radius Used",     str(radius) + " km"],
-            ["Order Region Size (each drill)", f"{radius} km diameter circle"],
-            ["Shop Region Size (each drill)",  f"{radius} km diameter circle"],
-            ["Reward Score",           f"{episode_score:.2f} / 1.0 \u2014 {rew_label}"],
+        # ── Stats Rows — exact sections per spec ──────────────────────────────
+        stats_rows = []
 
-            # --- ACCURACY & PERFORMANCE ---
-            ["--- ACCURACY & PERFORMANCE ---", "---"],
-            ["Delivery Accuracy",       f"{accuracy}%"],
-            ["Region Efficiency",       f"{region_efficiency}%"],
-            ["Rider Utilization",       f"{rider_utilization}%"],
-            ["Route Optimization Score",f"{route_opt_score}%"],
-            ["Optimization vs Theoretical Min", opt_vs_min],
-            ["Drill Efficiency Score",  f"{drill_eff_score} ({drill_num} drill{'s' if drill_num!=1 else ''})"],
-            ["Agent Confidence Score",  f"{agent_confidence}% \u2014 {rew_label}"],
+        # --- MISSION SUMMARY ---
+        try:
+            stats_rows.append(["--- MISSION SUMMARY ---", "---"])
+        except Exception:
+            pass
+        try:
+            _diff_str = difficulty.upper() if difficulty else "N/A"
+            stats_rows.append(["Difficulty Level", _diff_str])
+        except Exception:
+            stats_rows.append(["Difficulty Level", "Error"])
+        try:
+            stats_rows.append(["City", str(city)])
+        except Exception:
+            stats_rows.append(["City", "Error"])
+        try:
+            stats_rows.append(["Orders Total", str(n_orders)])
+        except Exception:
+            stats_rows.append(["Orders Total", "Error"])
+        try:
+            stats_rows.append(["Orders Delivered", str(n_delivered)])
+        except Exception:
+            stats_rows.append(["Orders Delivered", "Error"])
+        try:
+            _del_acc = f"{round(n_delivered / n_orders * 100, 1)}%" if n_orders > 0 else "N/A"
+            stats_rows.append(["Delivery Accuracy (%)", _del_acc])
+        except Exception:
+            stats_rows.append(["Delivery Accuracy (%)", "Error"])
+        try:
+            stats_rows.append(["Number of Drills Taken", str(drill_num)])
+        except Exception:
+            stats_rows.append(["Number of Drills Taken", "Error"])
+        try:
+            stats_rows.append(["Riders Input", str(n_riders)])
+        except Exception:
+            stats_rows.append(["Riders Input", "Error"])
+        try:
+            if drill_num == 1:
+                _ru_val  = str(riders_used) + " (drill 1 actual)"
+            else:
+                _ru_val  = str(n_riders) + " (all drills)"
+            stats_rows.append(["Riders Used", _ru_val])
+        except Exception:
+            stats_rows.append(["Riders Used", "Error"])
+        try:
+            if drill_num == 1:
+                _rs_val = str(max(0, n_riders - riders_used))
+            else:
+                _rs_val = "N/A (multi-drill)"
+            stats_rows.append(["Riders Saved", _rs_val])
+        except Exception:
+            stats_rows.append(["Riders Saved", "Error"])
+        try:
+            stats_rows.append(["Absolute Min Riders Needed", str(abs_riders)])
+        except Exception:
+            stats_rows.append(["Absolute Min Riders Needed", "Error"])
 
-            # --- REGION STATISTICS ---
-            ["--- REGION STATISTICS ---", "---"],
-            ["Order Regions Formed",    str(len(or_regs))],
-            ["Shop Regions Formed",     str(len(sr_regs))],
-            ["Orders Covered by Regions", str(orders_in_regions)],
-            ["Avg Orders per Region",   str(avg_orders_per_region)],
+        # --- PERFORMANCE ---
+        try:
+            stats_rows.append(["--- PERFORMANCE ---", "---"])
+        except Exception:
+            pass
+        try:
+            stats_rows.append(["Reward Score", f"{live_reward_score:.2f} / 1.0"])
+        except Exception:
+            stats_rows.append(["Reward Score", "Error"])
+        try:
+            _perf_acc = f"{round(n_delivered / n_orders * 100, 1)}%" if n_orders > 0 else "N/A"
+            stats_rows.append(["Delivery Accuracy (%)", _perf_acc])
+        except Exception:
+            stats_rows.append(["Delivery Accuracy (%)", "Error"])
+        try:
+            _ru_pct = f"{round(riders_used / n_riders * 100, 1)}%" if n_riders > 0 else "N/A"
+            stats_rows.append(["Rider Utilization (%)", _ru_pct])
+        except Exception:
+            stats_rows.append(["Rider Utilization (%)", "Error"])
+        try:
+            stats_rows.append(["Route Optimization Score (%)", f"{route_opt_score}%"])
+        except Exception:
+            stats_rows.append(["Route Optimization Score (%)", "Error"])
+        try:
+            stats_rows.append(["Agent Confidence Score", f"{agent_confidence}%"])
+        except Exception:
+            stats_rows.append(["Agent Confidence Score", "Error"])
 
-            # --- RIDER STATISTICS ---
-            ["--- RIDER STATISTICS ---", "---"],
-            ["Riders Saved by Optimization", str(riders_saved_by_regions)],
-            ["Total Riders Used (all drills)", str(_actual_riders_total)],
-            ["Avg Riders per Drill",    str(avg_riders_per_drill)],
-            ["Orders per Active Rider (drill 1)", str(orders_per_active_rider)],
-            ["Total Distance Traveled (km)", str(round(total_dist_traveled, 2))],
-            ["Avg Distance per Rider (km)",  str(avg_dist_per_rider)],
+        # --- ENVIRONMENTAL IMPACT ---
+        try:
+            stats_rows.append(["--- ENVIRONMENTAL IMPACT ---", "---"])
+        except Exception:
+            pass
+        try:
+            stats_rows.append(["Fuel Saved (liters)", str(sav["fuel_L"])])
+        except Exception:
+            stats_rows.append(["Fuel Saved (liters)", "Error"])
+        try:
+            stats_rows.append(["CO2 Saved (kg)", str(sav["co2_kg"])])
+        except Exception:
+            stats_rows.append(["CO2 Saved (kg)", "Error"])
+        try:
+            stats_rows.append(["Equivalent Trees Planted", str(sav["trees"])])
+        except Exception:
+            stats_rows.append(["Equivalent Trees Planted", "Error"])
+        try:
+            stats_rows.append(["Cost Saved (\u20b9 INR)", str(sav["cost_INR"])])
+        except Exception:
+            stats_rows.append(["Cost Saved (\u20b9 INR)", "Error"])
+        try:
+            stats_rows.append(["Energy Saved (MJ)", str(sav["energy_MJ"])])
+        except Exception:
+            stats_rows.append(["Energy Saved (MJ)", "Error"])
+        try:
+            stats_rows.append(["Environmental Rating", sav["env_rating"]])
+        except Exception:
+            stats_rows.append(["Environmental Rating", "Error"])
 
-            # --- ENVIRONMENTAL IMPACT ---
-            ["--- ENVIRONMENTAL IMPACT ---", "---"],
-            ["Note", "Motorcycle delivery, 3.5L/100km, \u20b9106/L petrol"],
-            ["Riders Saved by Regions",  str(riders_saved_by_regions)],
-            ["Fuel Saved (liters)",      str(sav["fuel_L"])],
-            ["CO2 Saved (kg)",           str(sav["co2_kg"])],
-            ["Equivalent Trees Planted", str(sav["trees"])],
-            ["Cost Saved (\u20b9 INR)",      str(sav["cost_INR"])],
-            ["Energy Saved (MJ)",        str(sav["energy_MJ"])],
-            ["Environmental Rating",     sav["env_rating"]],
-
-            # --- AGENT LEARNING ---
-            ["--- AGENT LEARNING ---", "---"],
-            ["Agent Total Runs",        str(AGENT_MEMORY.get("total_runs", 0))],
-            ["Agent Avg Score (last 10)", str(round(avg_last_10, 4))],
-            ["Learning Event",          learning_event],
-            ["Region Success Rate",     str(round(
-                AGENT_MEMORY.get("region_success_rate", 0) * 100, 1)) + "%"],
-            ["Best Score Ever",         str(best_score_ever)],
-            ["Improvement vs Last Run", improvement_vs_last],
-            ["Threshold Adaptation Count", thr_adapt_count],
-            ["Current Medium Threshold", med_threshold_str],
-            ["Current Hard Threshold",   hard_threshold_str],
-        ]
+        # --- AGENT LEARNING ---
+        try:
+            stats_rows.append(["--- AGENT LEARNING ---", "---"])
+        except Exception:
+            pass
+        try:
+            stats_rows.append(["Agent Total Runs", str(AGENT_MEMORY.get("total_runs", 0))])
+        except Exception:
+            stats_rows.append(["Agent Total Runs", "Error"])
+        try:
+            stats_rows.append(["Agent Avg Score (last 10)", f"{avg_last_10:.2f}"])
+        except Exception:
+            stats_rows.append(["Agent Avg Score (last 10)", "Error"])
+        try:
+            # Learning Event using PRE-update avg (captured before update_agent_memory)
+            _total_runs_now = int(AGENT_MEMORY.get("total_runs", 0) or 0)
+            if _total_runs_now <= 1:
+                learning_event = "LEARNING"
+            elif live_reward_score > _pre_update_avg + 0.005:
+                learning_event = "IMPROVED ↑"
+            elif live_reward_score < _pre_update_avg - 0.005:
+                learning_event = "REGRESSED ↓"
+            else:
+                learning_event = "LEARNING"
+            stats_rows.append(["Learning Event", learning_event])
+        except Exception:
+            stats_rows.append(["Learning Event", "LEARNING"])
+        try:
+            _best_ever = round(float(
+                AGENT_MEMORY.get("best_score_ever", AGENT_MEMORY.get("best_score", live_reward_score))
+            ), 2)
+            stats_rows.append(["Best Score Ever", f"{_best_ever:.2f}"])
+        except Exception:
+            stats_rows.append(["Best Score Ever", "Error"])
 
         shop_to_orders_dict = {i: [] for i in range(n_shops)}
         for o, s in o2s_map.items():
@@ -1367,7 +1483,30 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
 # ---- Gradio UI ----
 with gr.Blocks(title="AgentDeli - Real Map") as demo:
-    gr.Markdown("# AgentDeli - Interactive Last-Mile Delivery")
+    try:
+        gr.Markdown("""
+# AgentDeli — The Decisive AI Delivery Agent
+
+AgentDeli is an autonomous delivery agent that makes its own decisions
+to optimize last-mile logistics for urban cities. Given a set of orders,
+shops, and riders, the agent independently decides the most effective way
+to distribute riders — ensuring every rider is assigned purposefully,
+every order reaches its destination, and not a single rider is deployed
+unless absolutely necessary.
+
+Even when more riders are available than needed, the agent is smart enough
+to hold back. It always tries to get the job done with the least number of
+riders possible — saving resources, cutting fuel consumption, reducing CO₂
+emissions, and lowering delivery costs — all through the agent's own judgment.
+
+Every run sharpens its decision-making. The agent learns from past outcomes
+and continuously refines how it thinks and acts.
+
+Simply select your city, set the number of orders, shops, and riders,
+and let the agent decide the rest.
+""")
+    except Exception:
+        pass  # skip gracefully if markdown fails to render
     
     with gr.Row():
         with gr.Column(scale=1):
