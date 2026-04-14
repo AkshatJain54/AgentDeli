@@ -687,13 +687,29 @@ def run_agent(city, n_orders, n_shops, n_riders):
                                 o_gps = curr_orders_gps[oi]
                                 total_dist_traveled += haversine_km(s_gps, o_gps)
 
+            # Visual Fix 1: build completed_shops_for_map that includes CURRENT drill's deliveries
+            # so that shops whose last order was delivered THIS drill render grey (not orange)
+            try:
+                completed_shops_for_map = set()
+                _total_through_this_drill = previously_delivered_gps  # for GPS only; use index set:
+                _delivered_through_this_drill = total_delivered_so_far  # already updated above
+                for _s_idx in range(n_shops):
+                    try:
+                        _shop_global_orders = {o for o, sh in o2s_map.items() if sh == _s_idx}
+                        if _shop_global_orders and _shop_global_orders.issubset(_delivered_through_this_drill):
+                            completed_shops_for_map.add(_s_idx)
+                    except Exception:
+                        pass
+            except Exception:
+                completed_shops_for_map = completed_shops  # safe fallback
+
             html_output = make_drill_map(
                 city, drill_num,
                 curr_orders_gps, shops_gps, curr_riders_gps,
                 delivered_local, undelivered_local, rider_asgn, idle_rids,
                 or_regs, sr_regs, radius, difficulty, len(current_orders_km),
                 previously_delivered_gps=previously_delivered_gps,
-                completed_shops=completed_shops
+                completed_shops=completed_shops_for_map
             )
             drill_htmls.append(html_output)
 
@@ -1029,7 +1045,29 @@ def run_agent(city, n_orders, n_shops, n_riders):
             "rider_to_order": rider_to_order_dict,
         }
 
-        html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
+        # Visual Fix 2: exactly match panels to drills run
+        # - unused slots (< 5 drills) → display:none (invisible, no black box)
+        # - overflow drills (> 5 drills) → stack extras inside slot 5 (d5)
+        try:
+            _INVISIBLE = '<div style="display:none;height:0;margin:0;padding:0;border:none;"></div>'
+            _n_drills = len(drill_htmls)
+            if _n_drills == 0:
+                html_out = [_INVISIBLE] * 5
+            elif _n_drills <= 4:
+                # Fill slots d1..d_n_drills with actual maps, pad d(n+1)..d4 invisible, hide d5
+                _slots = drill_htmls[:_n_drills] + [_INVISIBLE] * (4 - _n_drills)
+                html_out = _slots + [_INVISIBLE]  # d5 always hidden when <=4 drills
+            elif _n_drills == 5:
+                html_out = drill_htmls[:5]
+            else:
+                # More than 5 drills: put drills 1-4 in d1-d4, stack 5+ in d5
+                _overflow_html = "".join(drill_htmls[4:])
+                html_out = drill_htmls[:4] + [_overflow_html]
+            # Ensure exactly 5 slots
+            html_out = (html_out + [_INVISIBLE] * 5)[:5]
+        except Exception:
+            # Safe fallback: original behaviour
+            html_out = (drill_htmls + [empty_drill_html()] * 5)[:5]
         try:
             if n_delivered >= n_orders:
                 status = (
