@@ -263,8 +263,16 @@ def make_absolute_map(city, abs_riders, n_orders, n_shops, orders_km, shops_km, 
 def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                    delivered_local, undelivered_local, rider_asgn,
                    idle_rids, or_regions, sr_regions, radius_km,
-                   difficulty, n_total_orders):
+                   difficulty, n_total_orders,
+                   previously_delivered_gps=None, completed_shops=None):
+    # Bug Fix 3: grey rendering for previously delivered orders and completed shops
+    # previously_delivered_gps: list of (lat, lon) GPS coords from prior drills
     try:
+        if previously_delivered_gps is None:
+            previously_delivered_gps = []
+        if completed_shops is None:
+            completed_shops = set()
+
         cfg = CITY_DATA[city]
         m = folium.Map(location=[cfg["lat"], cfg["lon"]], zoom_start=12, tiles="OpenStreetMap")
         radius_meters = radius_km * 1000
@@ -274,7 +282,7 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
             if len(members) >= 2:
                 lat, lon = km_to_gps(r["cx"], r["cy"], city)
                 folium.Circle(
-                    location=[lat, lon], radius=radius_meters, color="#00d4ff", 
+                    location=[lat, lon], radius=radius_meters, color="#00d4ff",
                     fill=True, fill_opacity=0.08, dash_array="10",
                     tooltip=f"Order Region: {len(members)} orders"
                 ).add_to(m)
@@ -284,7 +292,7 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
             if len(members) >= 2:
                 lat, lon = km_to_gps(r["cx"], r["cy"], city)
                 folium.Circle(
-                    location=[lat, lon], radius=radius_meters, color="#ff9f43", 
+                    location=[lat, lon], radius=radius_meters, color="#ff9f43",
                     fill=True, fill_opacity=0.08, dash_array="10",
                     tooltip=f"Shop Region: {len(members)} shops"
                 ).add_to(m)
@@ -304,30 +312,91 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                                 o_gps = curr_orders_gps[oi]
                                 folium.PolyLine([s_gps, o_gps], color=color, weight=2, opacity=0.7, dash_array="10, 5").add_to(m)
 
-        for i, (lat, lon) in enumerate(curr_orders_gps):
-            if i in delivered_local:
+        # Bug Fix 3: render previously delivered orders (from prior drills) as grey circles
+        try:
+            for _lat, _lon in previously_delivered_gps:
                 folium.CircleMarker(
-                    location=[lat, lon], radius=6, color="blue", fill=True, fill_opacity=0.9, tooltip=f"Order O{i+1} (Delivered)"
+                    location=[_lat, _lon], radius=6, color="grey", fill=True,
+                    fill_color="grey", fill_opacity=0.7,
+                    tooltip="Previously Delivered"
                 ).add_to(m)
-            else:
-                folium.Marker(
-                    location=[lat, lon],
-                    icon=folium.DivIcon(
-                        html=f'<div style="width: 16px; height: 16px; border-radius: 50%; background-color: red; border: 2px solid darkred; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">X</div>',
-                        icon_anchor=(8, 8)
-                    ),
-                    tooltip=f"Order O{i+1} (Undelivered)"
-                ).add_to(m)
-                
+        except Exception:
+            pass  # safe fallback
+
+        # Render current drill orders: blue if delivered this drill, red X if not
+        for i, (lat, lon) in enumerate(curr_orders_gps):
+            try:
+                if i in delivered_local:
+                    # Delivered this drill → blue
+                    folium.CircleMarker(
+                        location=[lat, lon], radius=6, color="blue", fill=True,
+                        fill_opacity=0.9, tooltip=f"Order O{i+1} (Delivered)"
+                    ).add_to(m)
+                else:
+                    # Still undelivered → red X
+                    folium.Marker(
+                        location=[lat, lon],
+                        icon=folium.DivIcon(
+                            html=f'<div style="width: 16px; height: 16px; border-radius: 50%; background-color: red; border: 2px solid darkred; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">X</div>',
+                            icon_anchor=(8, 8)
+                        ),
+                        tooltip=f"Order O{i+1} (Undelivered)"
+                    ).add_to(m)
+            except Exception:
+                # Fallback to original color if rendering fails
+                try:
+                    if i in delivered_local:
+                        folium.CircleMarker(
+                            location=[lat, lon], radius=6, color="blue", fill=True,
+                            fill_opacity=0.9, tooltip=f"Order O{i+1} (Delivered)"
+                        ).add_to(m)
+                    else:
+                        folium.Marker(
+                            location=[lat, lon],
+                            icon=folium.DivIcon(
+                                html=f'<div style="width: 16px; height: 16px; border-radius: 50%; background-color: red; border: 2px solid darkred; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">X</div>',
+                                icon_anchor=(8, 8)
+                            ),
+                            tooltip=f"Order O{i+1} (Undelivered)"
+                        ).add_to(m)
+                except Exception:
+                    pass
+
+        # Bug Fix 3: render shops — grey if completed, orange otherwise
         for i, (lat, lon) in enumerate(shops_gps):
-            folium.Marker(
-                location=[lat, lon],
-                icon=folium.DivIcon(
-                    html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
-                    icon_anchor=(10, 10)
-                ),
-                tooltip=f"Shop S{i+1}"
-            ).add_to(m)
+            try:
+                if i in completed_shops:
+                    # All orders from this shop delivered → grey
+                    folium.Marker(
+                        location=[lat, lon],
+                        icon=folium.DivIcon(
+                            html=f'<div style="width: 20px; height: 20px; background-color: grey; border: 2px solid darkgrey; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                            icon_anchor=(10, 10)
+                        ),
+                        tooltip=f"Shop S{i+1} (Completed)"
+                    ).add_to(m)
+                else:
+                    folium.Marker(
+                        location=[lat, lon],
+                        icon=folium.DivIcon(
+                            html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                            icon_anchor=(10, 10)
+                        ),
+                        tooltip=f"Shop S{i+1}"
+                    ).add_to(m)
+            except Exception:
+                # Fallback to orange if grey shop rendering fails
+                try:
+                    folium.Marker(
+                        location=[lat, lon],
+                        icon=folium.DivIcon(
+                            html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                            icon_anchor=(10, 10)
+                        ),
+                        tooltip=f"Shop S{i+1}"
+                    ).add_to(m)
+                except Exception:
+                    pass
 
         for i, (lat, lon) in enumerate(curr_riders_gps):
             if i in idle_rids:
@@ -345,27 +414,30 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                     tooltip=f"Rider R{i+1} (Active)"
                 ).add_to(m)
 
+        # Bug Fix 3: updated legend with grey entries
         legend_html = '''
-        <div style="position: fixed; 
-             bottom: 50px; left: 50px; width: 170px; height: auto; 
+        <div style="position: fixed;
+             bottom: 50px; left: 50px; width: 210px; height: auto;
              border:2px solid grey; z-index:9999; font-size:14px;
              background-color:white; opacity: 0.9; padding: 10px;">
              <b>Map Legend</b><br>
-             <i style="color:blue; font-size:16px;">&#9679;</i> Delivered<br>
+             <i style="color:blue; font-size:16px;">&#9679;</i> Delivered (this drill)<br>
+             <i style="color:grey; font-size:16px;">&#9679;</i> Previously Delivered<br>
              <i style="color:red; font-size:16px;">X</i> Undelivered<br>
              <i style="color:green; font-size:16px;">&#9733;</i> Active Rider<br>
              <i style="color:gray; font-size:16px;">&#9679;</i> Idle Rider<br>
              &nbsp;<i style="border-top: 3px solid black; width:15px; display:inline-block"></i> R &rarr; S<br>
              &nbsp;<i style="border-top: 2px dashed black; width:15px; display:inline-block"></i> S &rarr; O<br>
              <i style="border: 2px dashed cyan; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Order Reg<br>
-             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Reg
+             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Reg<br>
+             <i style="background:grey; display:inline-block; width:12px; height:12px;"></i> Completed Shop
         </div>
         '''
         m.get_root().html.add_child(folium.Element(legend_html))
 
         title_html = f'''
         <div style="position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
-             width: auto; height: auto; border: 2px solid darkgray; z-index: 9999; 
+             width: auto; height: auto; border: 2px solid darkgray; z-index: 9999;
              background-color: white; opacity: 0.9; padding: 5px 15px; border-radius: 8px; font-weight: bold;">
              Drill {drill_num} | Difficulty: {difficulty.upper()} | Radius: {radius_km:.1f}km | Delivered: {len(delivered_local)}
         </div>
@@ -528,18 +600,23 @@ def run_agent(city, n_orders, n_shops, n_riders):
         current_orders_km = list(orders_km)
         current_orders_indices = list(range(len(orders_km)))
         current_riders_km = list(riders_km)
-        
+
         all_delivered_global = []
         drill_num = 0
         total_dist_traveled = 0.0
         _actual_riders_total = 0   # sum of active rider count across ALL drills
         done = False
-        
+
         or_regs = []
         sr_regs = []
         global_rider_asgn = {}
 
         raw_reward = 0.0
+
+        # Bug Fix 3: track previously delivered orders and completed shops across drills
+        previously_delivered_gps = []         # GPS coords of orders delivered in prior drills
+        completed_shops = set()               # shop indices with all orders delivered
+        total_delivered_so_far = set()        # global order indices delivered in all drills so far
 
         while not done and drill_num < 10 and current_orders_km:
             drill_num += 1
@@ -551,10 +628,10 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 local_shop_to_orders[s].append(local_idx)
 
             context = {"shop_to_orders": local_shop_to_orders, "drill_num": drill_num}
-                
+
             delivered_local, undelivered_local, rider_asgn, idle_rids, or_regs_drill, sr_regs_drill = \
                 run_delivery_drill(current_orders_km, shops_km, current_riders_km, radius, context)
-                
+
             or_regs = or_regs_drill
             sr_regs = sr_regs_drill
 
@@ -566,7 +643,29 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
             delivered_global = [current_orders_indices[i] for i in delivered_local]
             all_delivered_global.extend(delivered_global)
-            
+
+            # Bug Fix 3: update total delivered set and completed shops
+            try:
+                total_delivered_so_far.update(delivered_global)
+                # Determine completed shops: all their global orders are now delivered
+                for s_idx in range(n_shops):
+                    if s_idx in completed_shops:
+                        continue  # already marked
+                    shop_global_orders = [o for o, sh in o2s_map.items() if sh == s_idx]
+                    if shop_global_orders and all(o in total_delivered_so_far for o in shop_global_orders):
+                        completed_shops.add(s_idx)
+            except Exception:
+                pass  # safe fallback — no crash
+
+            # Bug Fix 3: collect GPS coords of orders delivered THIS drill for future grey rendering
+            try:
+                _delivered_gps_this_drill = [
+                    curr_orders_gps[i] for i in delivered_local
+                    if i < len(curr_orders_gps)
+                ]
+            except Exception:
+                _delivered_gps_this_drill = []
+
             # Simple reward score tracking for app UI
             raw_reward += len(delivered_local) * 1.0 - len(undelivered_local) * 0.5 - len(idle_rids) * 0.2
 
@@ -592,7 +691,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 city, drill_num,
                 curr_orders_gps, shops_gps, curr_riders_gps,
                 delivered_local, undelivered_local, rider_asgn, idle_rids,
-                or_regs, sr_regs, radius, difficulty, len(current_orders_km)
+                or_regs, sr_regs, radius, difficulty, len(current_orders_km),
+                previously_delivered_gps=previously_delivered_gps,
+                completed_shops=completed_shops
             )
             drill_htmls.append(html_output)
 
@@ -600,7 +701,65 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 done = True
                 break
 
-            new_riders_km = [current_orders_km[i] for i in delivered_local]
+            # Bug Fix 1: compute next-drill rider positions from connection centroids,
+            # NOT from individual delivered order addresses.
+            # Each rider_asgn entry (unit) = 1 connection = 1 new rider position.
+            try:
+                new_riders_km = []
+                # Build order_to_or_idx for current drill's OR regions
+                _curr_order_to_or_idx = {}
+                for _oi, _reg in enumerate(or_regs_drill):
+                    for _m in _reg.get("members", []):
+                        _curr_order_to_or_idx[_m] = _oi
+
+                # For each unit (connection) that made a delivery, compute ONE rider position
+                for _r_idx, _info in rider_asgn.items():
+                    _delivered_orders = _info.get("orders", [])
+                    if not _delivered_orders:
+                        continue
+                    # Determine destination type: region or solo
+                    # Check if all delivered orders in this unit belong to a single OR
+                    _or_idxs = set(_curr_order_to_or_idx.get(o, -1) for o in _delivered_orders)
+                    _or_idxs.discard(-1)
+                    try:
+                        if _or_idxs:
+                            # Delivered to an order region → centroid of those order coords
+                            _lat_sum = sum(current_orders_km[o][0] for o in _delivered_orders
+                                           if o < len(current_orders_km))
+                            _lon_sum = sum(current_orders_km[o][1] for o in _delivered_orders
+                                           if o < len(current_orders_km))
+                            _cnt = len([o for o in _delivered_orders if o < len(current_orders_km)])
+                            if _cnt > 0:
+                                new_riders_km.append((_lat_sum / _cnt, _lon_sum / _cnt))
+                            else:
+                                new_riders_km.append(current_orders_km[_delivered_orders[0]])
+                        else:
+                            # Solo order delivery → exact address of that solo order
+                            _o = _delivered_orders[0]
+                            if _o < len(current_orders_km):
+                                new_riders_km.append(current_orders_km[_o])
+                    except Exception:
+                        # Fallback: use first delivered order's position
+                        try:
+                            _o = _delivered_orders[0]
+                            if _o < len(current_orders_km):
+                                new_riders_km.append(current_orders_km[_o])
+                        except Exception:
+                            pass
+
+                # If no new positions computed, fall back to old behaviour
+                if not new_riders_km:
+                    new_riders_km = [current_orders_km[i] for i in delivered_local]
+            except Exception:
+                # Safe fallback: old behaviour
+                new_riders_km = [current_orders_km[i] for i in delivered_local]
+
+            # Bug Fix 3: accumulate GPS coords of delivered orders for next drill's grey rendering
+            try:
+                previously_delivered_gps = previously_delivered_gps + _delivered_gps_this_drill
+            except Exception:
+                pass
+
             current_orders_km = [current_orders_km[i] for i in undelivered_local]
             current_orders_indices = [current_orders_indices[i] for i in undelivered_local]
             if new_riders_km:
