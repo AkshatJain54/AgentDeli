@@ -367,7 +367,7 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
         <div style="position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
              width: auto; height: auto; border: 2px solid darkgray; z-index: 9999; 
              background-color: white; opacity: 0.9; padding: 5px 15px; border-radius: 8px; font-weight: bold;">
-             Drill {drill_num} | Difficulty: {difficulty.upper()} | Delivered: {len(delivered_local)}
+             Drill {drill_num} | Difficulty: {difficulty.upper()} | Radius: {radius_km:.1f}km | Delivered: {len(delivered_local)}
         </div>
         '''
         m.get_root().html.add_child(folium.Element(title_html))
@@ -423,6 +423,20 @@ def compute_savings(total_distance_traveled, riders_saved_by_regions, actual_rid
             "env_rating": "\U0001f4ca Baseline — Optimize routes for greater impact",
             "avg_dist_saved": 0.0,
         }
+
+def _reward_label(score: float) -> str:
+    """Return a hackathon quality label for the given reward score (Change 5)."""
+    try:
+        if score >= 0.90:
+            return "Excellent (hackathon top tier)"
+        elif score >= 0.75:
+            return "Good (hackathon competitive)"
+        elif score >= 0.60:
+            return "Fair (needs improvement)"
+        else:
+            return "Poor (agent underperforming)"
+    except Exception:
+        return "N/A"
 
 def generate_map(city, n_orders, n_shops, n_riders):
     global _map_state
@@ -617,8 +631,12 @@ def run_agent(city, n_orders, n_shops, n_riders):
         # LEARNING vs RECALL detection per spec Part 6
         similar_run = _find_similar_run(city, n_orders, n_riders)
 
-        # Capture last_reward BEFORE update_agent_memory overwrites it
+        # Capture pre-update values BEFORE update_agent_memory overwrites them
         _prev_reward = AGENT_MEMORY.get("last_reward", None)
+        try:
+            _pre_update_best = AGENT_MEMORY.get("best_score_ever", AGENT_MEMORY.get("best_score", 0.0))
+        except Exception:
+            _pre_update_best = 0.0
 
         update_agent_memory(difficulty, episode_score, extra={
             "city": city,
@@ -689,7 +707,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
 
         # ── Agent Learning Context ────────────────────────────────────────────
         try:
-            best_score_ever = round(AGENT_MEMORY.get("best_score", episode_score), 4)
+            best_score_ever = round(
+                AGENT_MEMORY.get("best_score_ever", AGENT_MEMORY.get("best_score", episode_score)), 4
+            )
         except Exception:
             best_score_ever = episode_score
 
@@ -702,21 +722,50 @@ def run_agent(city, n_orders, n_shops, n_riders):
         except Exception:
             improvement_vs_last = "N/A"
 
-        # ── Learning Event (improved logic) ──────────────────────────────────
+        # ── Learning Event (spec-compliant — Changes 1 & 4) ──────────────────
         try:
-            if similar_run is not None:
-                past_avg = AGENT_MEMORY.get("last_10_scores", [])
-                past_avg_score = sum(past_avg[:-1]) / max(len(past_avg) - 1, 1) if len(past_avg) > 1 else 0.0
-                if episode_score > past_avg_score:
-                    learning_event = "IMPROVED"
-                elif episode_score < past_avg_score:
-                    learning_event = "REGRESSED"
-                else:
-                    learning_event = "RECALL"
+            _last_10 = AGENT_MEMORY.get("last_10_scores", [])
+            _total_runs_now = AGENT_MEMORY.get("total_runs", 0)
+            # avg of previous 5 runs (excluding current, which is last in the list)
+            _prev_5 = _last_10[:-1][-5:] if len(_last_10) > 1 else []
+            _avg_prev_5 = sum(_prev_5) / len(_prev_5) if _prev_5 else None
+            if episode_score > _pre_update_best:
+                # Beat best score ever -> IMPROVED
+                learning_event = "IMPROVED"
+            elif (_avg_prev_5 is not None and _total_runs_now > 1
+                  and episode_score < _avg_prev_5 - 0.05):
+                # Significantly worse than recent average -> REGRESSED (never on first run)
+                learning_event = "REGRESSED"
+            elif (similar_run is not None
+                  and similar_run.get("reward", similar_run.get("score", 0.0)) > 0.80):
+                # Similar high-reward run found and used -> RECALL
+                learning_event = "RECALL"
             else:
+                # New config or no high-reward past run -> LEARNING
                 learning_event = "LEARNING"
         except Exception:
             learning_event = "LEARNING"
+
+        # ── Reward label and hackathon metrics (Changes 4 & 5) ────────────────
+        try:
+            rew_label = _reward_label(episode_score)
+        except Exception:
+            rew_label = "N/A"
+
+        try:
+            opt_vs_min = f"{(1 - _actual_riders_total / max(baseline_riders, 1)) * 100:.1f}%"
+        except Exception:
+            opt_vs_min = "N/A"
+
+        try:
+            lt_display = AGENT_MEMORY.get("learned_thresholds", {})
+            med_threshold_str  = f"{float(lt_display.get('medium_lower', 0.45)) * 100:.0f}% of AR"
+            hard_threshold_str = f"{float(lt_display.get('hard_lower', 0.20)) * 100:.0f}% of AR"
+            thr_adapt_count    = str(AGENT_MEMORY.get("threshold_update_count", 0))
+        except Exception:
+            med_threshold_str  = "45% of AR"
+            hard_threshold_str = "20% of AR"
+            thr_adapt_count    = "0"
 
         # ── Stats Rows (6 labeled sections) ───────────────────────────────────
         stats_rows = [
@@ -731,6 +780,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Riders Used (drill 1)",  str(riders_used)],
             ["Absolute Min Riders Needed", str(abs_riders)],
             ["Region Radius Used",     str(radius) + " km"],
+            ["Order Region Size (each drill)", f"{radius} km diameter circle"],
+            ["Shop Region Size (each drill)",  f"{radius} km diameter circle"],
+            ["Reward Score",           f"{episode_score:.2f} / 1.0 \u2014 {rew_label}"],
 
             # --- ACCURACY & PERFORMANCE ---
             ["--- ACCURACY & PERFORMANCE ---", "---"],
@@ -738,17 +790,16 @@ def run_agent(city, n_orders, n_shops, n_riders):
             ["Region Efficiency",       f"{region_efficiency}%"],
             ["Rider Utilization",       f"{rider_utilization}%"],
             ["Route Optimization Score",f"{route_opt_score}%"],
+            ["Optimization vs Theoretical Min", opt_vs_min],
             ["Drill Efficiency Score",  f"{drill_eff_score} ({drill_num} drill{'s' if drill_num!=1 else ''})"],
-            ["Agent Confidence Score",  f"{agent_confidence}%"],
+            ["Agent Confidence Score",  f"{agent_confidence}% \u2014 {rew_label}"],
 
             # --- REGION STATISTICS ---
             ["--- REGION STATISTICS ---", "---"],
             ["Order Regions Formed",    str(len(or_regs))],
             ["Shop Regions Formed",     str(len(sr_regs))],
             ["Orders Covered by Regions", str(orders_in_regions)],
-            ["Shops Covered by Regions",  str(shops_in_sr)],
             ["Avg Orders per Region",   str(avg_orders_per_region)],
-            ["Avg Shops per Region",    str(avg_shops_per_region)],
 
             # --- RIDER STATISTICS ---
             ["--- RIDER STATISTICS ---", "---"],
@@ -779,6 +830,9 @@ def run_agent(city, n_orders, n_shops, n_riders):
                 AGENT_MEMORY.get("region_success_rate", 0) * 100, 1)) + "%"],
             ["Best Score Ever",         str(best_score_ever)],
             ["Improvement vs Last Run", improvement_vs_last],
+            ["Threshold Adaptation Count", thr_adapt_count],
+            ["Current Medium Threshold", med_threshold_str],
+            ["Current Hard Threshold",   hard_threshold_str],
         ]
 
         shop_to_orders_dict = {i: [] for i in range(n_shops)}

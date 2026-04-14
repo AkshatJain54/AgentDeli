@@ -1,11 +1,13 @@
 {
-  "total_runs": 2,
+  "total_runs": 4,
   "difficulty_history": {
     "easy": {
       "runs": [
-        0.88
+        0.88,
+        0.83,
+        0.83
       ],
-      "avg_score": 0.88,
+      "avg_score": 0.8466666666666667,
       "threshold_pct": 1.0
     },
     "medium": {
@@ -32,15 +34,17 @@
       "threshold_pct": 0.2
     }
   },
-  "region_success_rate": 0.5,
+  "region_success_rate": 0.75,
   "last_10_scores": [
     0.85,
-    0.88
+    0.88,
+    0.83,
+    0.83
   ],
   "strategy": "normal",
   "radius_tolerance": 1.0,
   "improvement_count": 1,
-  "regression_count": 0,
+  "regression_count": 2,
   "runs": [
     {
       "city": "Indore",
@@ -80,6 +84,46 @@
       "score": 0.88,
       "accuracy": 100.0,
       "total_dist": 5.0
+    },
+    {
+      "city": "Indore",
+      "n_orders": 5,
+      "n_shops": 2,
+      "n_riders": 3,
+      "absolute_riders": 4,
+      "difficulty": "easy",
+      "radius": 1.0,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 1,
+      "riders_used": 3,
+      "riders_saved_by_regions": 2,
+      "reward": 0.83,
+      "layout_hash": "",
+      "delivered": 5,
+      "score": 0.83,
+      "accuracy": 100.0,
+      "total_dist": 1.5
+    },
+    {
+      "city": "Indore",
+      "n_orders": 5,
+      "n_shops": 2,
+      "n_riders": 3,
+      "absolute_riders": 4,
+      "difficulty": "easy",
+      "radius": 1.0,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 1,
+      "riders_used": 3,
+      "riders_saved_by_regions": 2,
+      "reward": 0.83,
+      "layout_hash": "",
+      "delivered": 5,
+      "score": 0.83,
+      "accuracy": 100.0,
+      "total_dist": 1.5
     }
   ],
   "episodes": [
@@ -209,9 +253,57 @@
       "score": 0.88,
       "accuracy": 100.0,
       "total_dist": 5.0
+    },
+    {
+      "city": "Indore",
+      "n_orders": 5,
+      "n_shops": 2,
+      "n_riders": 3,
+      "absolute_riders": 4,
+      "difficulty": "easy",
+      "radius": 1.0,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 1,
+      "riders_used": 3,
+      "riders_saved_by_regions": 2,
+      "reward": 0.83,
+      "layout_hash": "",
+      "delivered": 5,
+      "score": 0.83,
+      "accuracy": 100.0,
+      "total_dist": 1.5
+    },
+    {
+      "city": "Indore",
+      "n_orders": 5,
+      "n_shops": 2,
+      "n_riders": 3,
+      "absolute_riders": 4,
+      "difficulty": "easy",
+      "radius": 1.0,
+      "n_or": 0,
+      "n_sr": 0,
+      "drills": 1,
+      "riders_used": 3,
+      "riders_saved_by_regions": 2,
+      "reward": 0.83,
+      "layout_hash": "",
+      "delivered": 5,
+      "score": 0.83,
+      "accuracy": 100.0,
+      "total_dist": 1.5
     }
   ],
-  "total_episodes": 10,
+  "total_episodes": 12,
+  "learned_thresholds": {
+    "medium_lower": 0.45,
+    "hard_lower": 0.2,
+    "superhard_upper": 0.2
+  },
+  "threshold_update_count": 2,
+  "best_score_ever": 0.83,
+  "last_reward": 0.83,
   "avg_accuracy": 97.5,
   "difficulty_thresholds": {
     "easy_min_ratio": 1.0,
@@ -225,6 +317,5 @@
     "super_hard": 2.5
   },
   "best_score": 0.88,
-  "region_success_count": 1,
-  "last_reward": 0.88
+  "region_success_count": 3
 }

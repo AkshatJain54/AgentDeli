@@ -43,10 +43,19 @@ _DEFAULT_MEMORY = {
     "radius_tolerance": 1.0,
     "improvement_count": 0,
     "regression_count": 0,
-    # Extended schema for AI learning (Section 6/7 of spec)
-    "runs": [],          # list of run dicts for pattern learning (spec Part 6)
+    # Extended schema for AI learning
+    "runs": [],          # list of run dicts for pattern learning
     "episodes": [],      # legacy alias kept for compatibility
     "total_episodes": 0,
+    # Adaptive threshold learning (Change 1)
+    "learned_thresholds": {
+        "medium_lower": 0.45,
+        "hard_lower": 0.20,
+        "superhard_upper": 0.20,
+    },
+    "threshold_update_count": 0,
+    "best_score_ever": 0.0,
+    "last_reward": 0.0,
 }
 
 AGENT_MEMORY = dict(_DEFAULT_MEMORY)
@@ -76,6 +85,23 @@ try:
             AGENT_MEMORY["runs"] = []
         if "episodes" not in AGENT_MEMORY:
             AGENT_MEMORY["episodes"] = []
+        # Ensure adaptive threshold fields exist (Change 1)
+        if ("learned_thresholds" not in AGENT_MEMORY
+                or not isinstance(AGENT_MEMORY.get("learned_thresholds"), dict)):
+            AGENT_MEMORY["learned_thresholds"] = {
+                "medium_lower": 0.45, "hard_lower": 0.20, "superhard_upper": 0.20
+            }
+        else:
+            _lt = AGENT_MEMORY["learned_thresholds"]
+            _lt.setdefault("medium_lower", 0.45)
+            _lt.setdefault("hard_lower", 0.20)
+            _lt.setdefault("superhard_upper", 0.20)
+        if "threshold_update_count" not in AGENT_MEMORY:
+            AGENT_MEMORY["threshold_update_count"] = 0
+        if "best_score_ever" not in AGENT_MEMORY:
+            AGENT_MEMORY["best_score_ever"] = AGENT_MEMORY.get("best_score", 0.0)
+        if "last_reward" not in AGENT_MEMORY:
+            AGENT_MEMORY["last_reward"] = 0.0
 except Exception:
     pass  # First run — use defaults
 
@@ -305,14 +331,16 @@ def build_circular_regions(points_xy: list, radius: float,
 def _score_candidate(cand: dict) -> tuple:
     """
     Return a sort key (lower = better) for a candidate region.
-    Priority: has_match (Case A), –member_count, pairwise_dist.
+    Priority 1: Minimize rider count (more members → fewer connections).
+    Priority 2: Minimize total distance (tighter cluster = smaller pairwise_dist).
     """
-    return (
-        0 if cand.get("has_match") else 1,
-        cand.get("match_sr_dist", float("inf")),
-        -len(cand["members"]),
-        cand.get("pairwise_dist", 0.0),
-    )
+    try:
+        return (
+            -len(cand["members"]),           # P1: more members = fewer rider connections
+            cand.get("pairwise_dist", 0.0),  # P2: tied → minimize total distance
+        )
+    except Exception:
+        return (0, 0.0)
 
 
 def select_regions(candidates: list, n_points: int,
@@ -373,24 +401,31 @@ def _layout_hash(points_xy: list) -> str:
 def _memory_bonus_for_candidate(cand: dict, city: str, n_orders: int,
                                   n_riders: int) -> float:
     """
-    Return a small reward bonus (0–0.1) if memory has a similar past episode
-    where the same pattern led to a good outcome. (Section 7, step 3)
+    Return a score bonus (0.05 * past_reward) if memory has a similar past run
+    (same city, orders ±15%, rider ratio ±10%) with reward > 0.80 (RECALL mode).
+    Change 1 spec: bias toward region configurations that produced high rewards.
     """
     try:
         bonus = 0.0
-        # Check both "runs" (new schema) and "episodes" (legacy) for compatibility
         episodes = AGENT_MEMORY.get("runs", []) or AGENT_MEMORY.get("episodes", [])
         for ep in episodes[-20:]:  # only recent 20
             if ep.get("city") != city:
                 continue
             past_n = ep.get("n_orders", 0)
-            past_r = ep.get("n_riders", 0)
-            # Similar configuration: ±10%
-            if (abs(past_n - n_orders) / max(n_orders, 1) > 0.10 or
-                    abs(past_r - n_riders) / max(n_riders, 1) > 0.10):
+            # Orders ±15% (spec Change 1)
+            if abs(past_n - n_orders) / max(n_orders, 1) > 0.15:
                 continue
             past_reward = ep.get("reward", ep.get("score", 0.0))
-            bonus = max(bonus, 0.1 * past_reward)
+            # Only bias toward high-reward past runs (reward > 0.80 per spec)
+            if past_reward <= 0.80:
+                continue
+            # Rider ratio similarity ±10%
+            past_abs = ep.get("absolute_riders", ep.get("abs_riders", max(past_n, 1)))
+            past_ratio = ep.get("n_riders", 0) / max(past_abs, 1)
+            curr_ratio = n_riders / max(n_orders, 1)  # approximate
+            if abs(past_ratio - curr_ratio) / max(curr_ratio, 0.01) > 0.10:
+                continue
+            bonus = max(bonus, 0.05 * past_reward)
         return bonus
     except Exception:
         return 0.0
@@ -398,8 +433,9 @@ def _memory_bonus_for_candidate(cand: dict, city: str, n_orders: int,
 
 def _find_similar_run(city: str, n_orders: int, n_riders: int) -> Optional[dict]:
     """
-    Return the best past run with similar parameters (±10%) if any, else None.
-    Used for RECALL vs LEARNING decision in Part 6.
+    Return the best past run with similar parameters if any, else None.
+    Similarity: same city, orders ±15%, rider count ±10% (Change 1 spec).
+    Used for RECALL vs LEARNING decision.
     """
     try:
         runs = AGENT_MEMORY.get("runs", []) or AGENT_MEMORY.get("episodes", [])
@@ -410,8 +446,10 @@ def _find_similar_run(city: str, n_orders: int, n_riders: int) -> Optional[dict]
                 continue
             past_n = ep.get("n_orders", 0)
             past_r = ep.get("n_riders", 0)
-            if (abs(past_n - n_orders) / max(n_orders, 1) > 0.10 or
-                    abs(past_r - n_riders) / max(n_riders, 1) > 0.10):
+            # Orders ±15%, riders ±10% (per Change 1 spec)
+            if abs(past_n - n_orders) / max(n_orders, 1) > 0.15:
+                continue
+            if abs(past_r - n_riders) / max(n_riders, 1) > 0.10:
                 continue
             r = ep.get("reward", ep.get("score", 0.0))
             if r > best_reward:
@@ -599,18 +637,32 @@ def decide_difficulty(n_riders: int, abs_riders: int) -> tuple:
     """
     Return (difficulty_name, radius_km) based on rider ratio.
 
-    EASY:       ratio >= 1.0   → 1.0 km
-    MEDIUM:     0.45 <= ratio < 1.0 → 1.5 km
-    HARD:       0.20 <= ratio < 0.45 → 2.0 km
-    SUPER HARD: ratio < 0.20   → 2.5 km
+    Default thresholds (used when < 10 runs in memory):
+      EASY:       ratio >= 1.0
+      MEDIUM:     0.45 <= ratio < 1.0
+      HARD:       0.20 <= ratio < 0.45
+      SUPER HARD: ratio < 0.20
+
+    After 10+ runs, uses LEARNED thresholds from agent_memory.json (Change 1).
     """
     try:
         ratio = n_riders / max(abs_riders, 1)
+        # Use learned thresholds only when >= 10 runs are stored in memory
+        try:
+            runs = AGENT_MEMORY.get("runs", [])
+            lt = AGENT_MEMORY.get("learned_thresholds", {})
+            use_learned = isinstance(lt, dict) and len(runs) >= 10
+            medium_lower = float(lt.get("medium_lower", 0.45)) if use_learned else 0.45
+            hard_lower   = float(lt.get("hard_lower",   0.20)) if use_learned else 0.20
+        except Exception:
+            medium_lower = 0.45
+            hard_lower   = 0.20
+
         if ratio >= 1.0:
             return "easy", 1.0
-        elif ratio >= 0.45:
+        elif ratio >= medium_lower:
             return "medium", 1.5
-        elif ratio >= 0.20:
+        elif ratio >= hard_lower:
             return "hard", 2.0
         else:
             return "super_hard", 2.5
@@ -849,7 +901,69 @@ def run_delivery_drill(orders_xy: list, shops_xy: list, riders_xy: list,
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# SECTION 7 — AGENT MEMORY UPDATE (WITH REWARD SIGNAL)
+# SECTION 7A — THRESHOLD ADAPTATION (Change 1)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _adapt_thresholds() -> None:
+    """
+    Adapt difficulty thresholds based on historical run performance.
+    Called every 10 runs. Adjusts learned_thresholds in AGENT_MEMORY.
+    Safe fallback: any exception is swallowed, memory left unchanged.
+    """
+    try:
+        runs = AGENT_MEMORY.get("runs", [])
+        if len(runs) < 10:
+            return  # not enough data yet
+
+        lt = AGENT_MEMORY.setdefault("learned_thresholds", {
+            "medium_lower": 0.45, "hard_lower": 0.20, "superhard_upper": 0.20
+        })
+
+        # Group by difficulty and compute avg reward
+        by_diff: dict = {"medium": [], "hard": [], "easy": [], "super_hard": []}
+        for run in runs:
+            diff = run.get("difficulty", "")
+            reward = run.get("reward", run.get("score", 0.0))
+            if diff in by_diff:
+                by_diff[diff].append(float(reward))
+
+        avg_medium = (sum(by_diff["medium"]) / len(by_diff["medium"])
+                      if by_diff["medium"] else None)
+        avg_hard   = (sum(by_diff["hard"])   / len(by_diff["hard"])
+                      if by_diff["hard"] else None)
+
+        changed = False
+
+        # Rule 1: MEDIUM avg < HARD avg → medium threshold too generous, tighten it
+        try:
+            if avg_medium is not None and avg_hard is not None:
+                if avg_medium < avg_hard:
+                    old_val = float(lt.get("medium_lower", 0.45))
+                    lt["medium_lower"] = round(min(old_val + 0.02, 0.60), 4)
+                    changed = True
+        except Exception:
+            pass
+
+        # Rule 2: HARD avg significantly < MEDIUM avg (>0.1 gap) → relax hard threshold
+        try:
+            if avg_medium is not None and avg_hard is not None:
+                if avg_hard < avg_medium - 0.1:
+                    old_val = float(lt.get("hard_lower", 0.20))
+                    lt["hard_lower"] = round(max(old_val - 0.01, 0.15), 4)
+                    changed = True
+        except Exception:
+            pass
+
+        if changed:
+            AGENT_MEMORY["threshold_update_count"] = (
+                AGENT_MEMORY.get("threshold_update_count", 0) + 1
+            )
+    except Exception:
+        pass
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SECTION 7B — AGENT MEMORY UPDATE (WITH REWARD SIGNAL)
 # ═════════════════════════════════════════════════════════════════════════════
 
 def update_agent_memory(difficulty: str, score: float,
@@ -902,13 +1016,17 @@ def update_agent_memory(difficulty: str, score: float,
                 AGENT_MEMORY["regression_count"] = \
                     AGENT_MEMORY.get("regression_count", 0) + 1
 
-        # Track best score ever (Problem 5)
+        # Track best score ever (both best_score and best_score_ever fields)
         try:
             current_best = AGENT_MEMORY.get("best_score", 0.0)
             if score > current_best:
                 AGENT_MEMORY["best_score"] = score
+            current_best_ever = AGENT_MEMORY.get("best_score_ever", 0.0)
+            if score > current_best_ever:
+                AGENT_MEMORY["best_score_ever"] = score
         except Exception:
             AGENT_MEMORY.setdefault("best_score", score)
+            AGENT_MEMORY.setdefault("best_score_ever", score)
 
         # Update region_success_rate: fraction of runs where riders were saved  (Problem 5)
         try:
@@ -972,6 +1090,14 @@ def update_agent_memory(difficulty: str, score: float,
         # Remember last reward for next run comparison (Problem 5)
         try:
             AGENT_MEMORY["last_reward"] = score
+        except Exception:
+            pass
+
+        # Threshold adaptation — triggers every 10 new runs (Change 1)
+        try:
+            total_r = AGENT_MEMORY.get("total_runs", 0)
+            if total_r > 0 and total_r % 10 == 0:
+                _adapt_thresholds()
         except Exception:
             pass
 
