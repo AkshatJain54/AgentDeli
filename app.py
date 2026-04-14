@@ -362,30 +362,19 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                 except Exception:
                     pass
 
-        # Bug Fix 3: render shops — grey if completed, orange otherwise
+        # Always render shops as orange — never grey, regardless of delivery status
         for i, (lat, lon) in enumerate(shops_gps):
             try:
-                if i in completed_shops:
-                    # All orders from this shop delivered → grey
-                    folium.Marker(
-                        location=[lat, lon],
-                        icon=folium.DivIcon(
-                            html=f'<div style="width: 20px; height: 20px; background-color: grey; border: 2px solid darkgrey; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
-                            icon_anchor=(10, 10)
-                        ),
-                        tooltip=f"Shop S{i+1} (Completed)"
-                    ).add_to(m)
-                else:
-                    folium.Marker(
-                        location=[lat, lon],
-                        icon=folium.DivIcon(
-                            html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
-                            icon_anchor=(10, 10)
-                        ),
-                        tooltip=f"Shop S{i+1}"
-                    ).add_to(m)
+                folium.Marker(
+                    location=[lat, lon],
+                    icon=folium.DivIcon(
+                        html=f'<div style="width: 20px; height: 20px; background-color: orange; border: 2px solid darkorange; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: white;">S{i+1}</div>',
+                        icon_anchor=(10, 10)
+                    ),
+                    tooltip=f"Shop S{i+1}"
+                ).add_to(m)
             except Exception:
-                # Fallback to orange if grey shop rendering fails
+                # Fallback: always orange, never grey
                 try:
                     folium.Marker(
                         location=[lat, lon],
@@ -414,7 +403,6 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
                     tooltip=f"Rider R{i+1} (Active)"
                 ).add_to(m)
 
-        # Bug Fix 3: updated legend with grey entries
         legend_html = '''
         <div style="position: fixed;
              bottom: 50px; left: 50px; width: 210px; height: auto;
@@ -429,8 +417,7 @@ def make_drill_map(city, drill_num, curr_orders_gps, shops_gps, curr_riders_gps,
              &nbsp;<i style="border-top: 3px solid black; width:15px; display:inline-block"></i> R &rarr; S<br>
              &nbsp;<i style="border-top: 2px dashed black; width:15px; display:inline-block"></i> S &rarr; O<br>
              <i style="border: 2px dashed cyan; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Order Reg<br>
-             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Reg<br>
-             <i style="background:grey; display:inline-block; width:12px; height:12px;"></i> Completed Shop
+             <i style="border: 2px dashed orange; display:inline-block; width:12px; height:12px; border-radius:50%;"></i> Shop Reg
         </div>
         '''
         m.get_root().html.add_child(folium.Element(legend_html))
